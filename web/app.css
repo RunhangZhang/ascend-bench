@@ -87,3 +87,12 @@ summary{cursor:pointer;font-weight:600;font-size:14px}
 #baseRows small{display:block;font-weight:400}
 #newBase,#editBase{margin-bottom:12px}
 @media(max-width:650px){#baseForm{padding:16px 12px 0}.baseRow{grid-template-columns:1fr .8fr 1fr;gap:8px}.baseRow label{grid-column:1/-1}.baseHead{display:none}.baseMeta{grid-template-columns:1fr 1fr}.baseMeta label:first-child{grid-column:1/-1}}
+#accept label{margin:12px 0}
+#sourceList{max-height:350px;overflow:auto}
+#sourceList label{font-weight:400;overflow-wrap:anywhere;padding:7px 0;border-bottom:1px solid #dde8ea}
+#sourceList input{flex:none}
+#delivered{margin-top:16px;font-size:14px;line-height:2}
+#delivered a{display:block;color:var(--accent)}
+#acceptCommands{max-height:355px;overflow:auto}
+#acceptIssues{color:#ac401b}
+header nav{min-width:0;overflow:auto;white-space:nowrap}

@@ -265,6 +265,9 @@ def execute(args, app):
     state = dict(version=VERSION,name=name,status='运行中',tasks=[x[2] for x in tasks])
     runner.save(root/'config.json',cfg)
     runner.save(root/'batch.json',state)
+    context=getattr(args,'acceptance',None)
+    if getattr(args,'accept_context',None):
+        context=insights.read(args.accept_context)
     for a,jobs,row in tasks:
         dest = root/f'{row["id"]:03}-{a.kind}'
         a.output, a.yes = str(dest), True
@@ -293,6 +296,9 @@ def execute(args, app):
             runner.save(root/'batch.json',state)
             summary(root,state)
             runner.save(root/'batch.json',state)
+        if context and (rc or row is tasks[-1][2]):
+            import acceptance
+            acceptance.write(context,root/'acceptance',root if any(root.rglob('rows.json')) else None)
         if rc:
             print(row['status'],row['reason'])
             raise SystemExit(rc)
@@ -346,5 +352,6 @@ def cli(argv,app):
     parser.add_argument('--devices')
     parser.add_argument('--output',type=Path,default=Path('results'))
     parser.add_argument('--yes',action='store_true')
+    parser.add_argument('--accept-context',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--dry-run',action='store_true')
     execute(parser.parse_args(argv[1:]),app)

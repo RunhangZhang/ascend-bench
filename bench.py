@@ -49,7 +49,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告'])]
     i=0
     while i<len(stages):
         key,title,opts=stages[i]
@@ -67,6 +67,10 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v=='性能验收报告':
+                import acceptance
+                acceptance.menu(sys.modules[__name__],a.developer)
+                continue
             if v in ('硬件与组网','硬件规格库','推荐参数测试'):
                 import catalog,hardware
                 try:
@@ -314,7 +318,7 @@ def report(out,rows,method='mad',source=None):
     book.save(out/'benchmark.xlsx')
 
 def parser_for_tests():
-    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 性能验收：accept --help | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--developer',action='store_true',help='显式启用开发者能力，须提供同目录 ascend-dmi-ub')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
@@ -340,8 +344,11 @@ def parser_for_tests():
 
 def main():
     import insights
-    if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite'):
+    if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite','accept'):
         sys.argv.append(sys.argv.pop(1))
+    if sys.argv[1:2]==['accept']:
+        import acceptance
+        return acceptance.cli(sys.argv[2:],sys.modules[__name__])
     if sys.argv[1:2] in (['network'],['profiles']):
         import hardware
         return hardware.cli(sys.argv[1:])

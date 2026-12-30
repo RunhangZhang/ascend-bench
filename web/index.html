@@ -8,7 +8,7 @@
 <button>进入控制台 →</button><p class="warn" id="loginError"></p></form></div>
 <div id="shell" hidden>
 <header><div class="logo"><i></i>Ascend Bench <small id="version"></small></div>
-<nav><button data-tab="home" class="selected">测试中心</button><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button><button data-tab="jobs">任务与日志</button><button data-tab="reports">历史报告</button><button data-tab="compare">基线对比</button></nav>
+<nav><button data-tab="home" class="selected">测试中心</button><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button><button data-tab="accept">性能验收报告</button><button data-tab="jobs">任务与日志</button><button data-tab="reports">历史报告</button><button data-tab="compare">基线对比</button></nav>
 <span class="live" id="badge">本机服务</span></header>
 <main><div id="notice" role="alert" hidden></div>
 <section id="home">
@@ -50,6 +50,27 @@
 <pre id="commands">先选择设备并预览，在这里检查实际执行命令。</pre><p id="issues"></p>
 <label class="check"><input type="checkbox" id="confirm" disabled>已获得所选资源使用权，确认按此计划执行</label>
 <button id="start" disabled>开始测试</button></div></div></section>
+<section id="accept" hidden>
+<div class="heading"><div><div class="kicker">ACCEPTANCE</div><h1>性能验收报告</h1></div><button class="light" id="refreshRuns">刷新历史</button></div>
+<div class="split"><div class="panel"><h2>验收范围</h2>
+<label>执行方式<select id="act"><option value="merge">合并历史 · 不占卡</option><option value="test">一键测试 · 全部重测</option><option value="missing">复用历史 · 仅补缺失项</option></select></label>
+<label>目标方案<select id="acceptSuite"></select></label>
+<label>验收规格<select id="acceptProfile"></select></label>
+<label class="check"><input type="checkbox" id="acceptCards">沿用测试中心顶部选卡 <span id="acceptIds"></span></label>
+<p id="acceptHint"></p>
+<div id="runList"><h2>历史来源</h2><p>可多选批次和单项。同一原始目录只计一次。请确认主机、版本和拓扑可比。</p>
+<div id="sourceList"></div></div>
+</div><div class="panel"><h2>交付文件</h2><p>自动生成 Excel 和 HTML。上传银河 PR 原表后，额外生成回填副本。</p>
+<label>银河 PR 原始工作簿（可选）<input id="galaxy" type="file" accept=".xlsx"></label>
+<label>P2P 回填卡对（可选）<input id="fillPair" placeholder="例如 2,3 · 留空时跳过多卡对冲突"></label>
+<label class="check"><input id="overwrite" type="checkbox">允许在副本内替换匹配的已有数字</label>
+<p>默认只填空白格。请核对模板对应的设备、卡对和口径，原文件不会被改写。</p>
+<button id="makeReport">生成验收报告</button>
+<div id="delivered" role="status"></div>
+<div id="acceptPreview" hidden><pre id="acceptCommands"></pre><p id="acceptIssues"></p>
+<label class="check"><input type="checkbox" id="acceptOK">已核对命令、卡号和资源使用权</label>
+<button id="acceptStart" disabled>启动并生成报告</button></div>
+</div></div></section>
 <section id="hardware" hidden>
 <div class="heading"><div><div class="kicker">HARDWARE</div><h1>硬件与组网</h1></div><button id="scan">刷新本机探测</button></div>
 <div class="split"><div class="panel"><h2>硬件规格库</h2><p>由用户维护 · 不改变系统配置</p><div class="row"><button id="newBase">新建指标基线</button><button class="light" id="editBase" disabled>编辑当前基线</button></div>

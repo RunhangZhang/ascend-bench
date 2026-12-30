@@ -31,12 +31,13 @@ function run(fn){
 function tab(id){
  for(const section of document.querySelectorAll('main>section')) section.hidden=section.id!==id;
  for(const b of document.querySelectorAll('nav button')) b.classList.toggle('selected',b.dataset.tab===id);
+ if(id==='accept')return loadAcceptance();
  if(id==='hardware')return refreshHardware();
  if(id==='reports'||id==='compare')return refreshHistory();
 }
 for(const b of document.querySelectorAll('nav button')) b.onclick=run(()=>tab(b.dataset.tab));
 function invalidate(){
- previewSeq++;ticket=null;plannedIds=[];
+ resetAccept();previewSeq++;ticket=null;plannedIds=[];
  $('commands').textContent='请预览并检查实际执行命令。';
  $('planned').textContent='';$('issues').textContent='';
  $('confirm').checked=false;$('confirm').disabled=true;$('start').disabled=true;
@@ -542,3 +543,83 @@ $('baseForm').onsubmit=async event=>{
   else alertBox(e.message);
  }finally{$('saveBase').disabled=false;}
 };
+
+let acceptToken=null,acceptSeq=0;
+function resetAccept(){
+ acceptSeq++;acceptToken=null;
+ $('acceptPreview').hidden=true;$('acceptOK').checked=false;$('acceptStart').disabled=true;
+ $('delivered').replaceChildren();
+}
+function acceptOptions(){
+ resetAccept();
+ const merge=$('act').value==='merge',noPlan=!$('acceptSuite').value;
+ $('runList').hidden=$('act').value==='test';
+ $('acceptCards').disabled=noPlan;
+ $('makeReport').textContent=merge?'生成验收报告':'预览验收命令';
+ $('acceptHint').textContent=noPlan?'合并所有成功指标。选择目标方案可按设备和档位筛选。':
+  '不勾选沿用选卡时，按方案中的设备号执行。当前方案请先在测试中心应用编辑。';
+}
+async function loadAcceptance(){
+ const old=$('acceptSuite').value,profile=$('acceptProfile').value;
+ list('acceptSuite',[['','仅历史 · 全部指标'],['current','测试中心当前 YAML / 已导入方案'],...Object.entries(settings.templates).map(([k,v])=>[k,v.match(/^name: *(.*)/m)?.[1]||k])]);
+ $('acceptSuite').value=old;
+ list('acceptProfile',[['','保留方案自带验收线'],...Array.from($('profile').options).slice(1).map(o=>o.value)]);
+ $('acceptProfile').value=profile||$('profile').value;
+ $('acceptIds').textContent=selected().join(', ')||'未选择';
+ acceptOptions();
+ const rows=await api('sources');
+ $('sourceList').replaceChildren(...rows.map(r=>{
+  const line=document.createElement('label'),box=document.createElement('input');
+  line.className='check';box.type='checkbox';box.value=r.path;
+  line.append(box,document.createTextNode((r.path.endsWith('batch.json')?'批次 · ':'单项 · ')+r.path.split('/').slice(0,-1).join('/')));
+  return line;
+ }));
+ if(!rows.length)$('sourceList').textContent='暂无原始数据，请核对 --results 目录。';
+}
+$('refreshRuns').onclick=run(loadAcceptance);
+$('accept').onchange=e=>{
+ if(e.target.id==='acceptOK')return;
+ if(e.target.id==='act'&&$('act').value!=='merge'&&!$('acceptSuite').value)$('acceptSuite').value='acceptance';
+ acceptOptions();
+};
+$('makeReport').onclick=run(async()=>{
+ resetAccept();invalidate();const seq=acceptSeq;
+ const action=$('act').value,key=$('acceptSuite').value;
+ const body={action,history:action==='test'?[]:Array.from(document.querySelectorAll('#sourceList input:checked'),x=>x.value)};
+ if(key)body.yaml=key==='current'?$('yaml').value:settings.templates[key];
+ if($('acceptProfile').value)body.profile=$('acceptProfile').value;
+ if(key&&$('acceptCards').checked){
+  body.selection=selected();
+  if(!body.selection.length)throw Error('请在测试中心顶部选卡');
+ }
+ const file=$('galaxy').files[0];
+ if(file){
+  if(file.size>8*1024*1024)throw Error('原表最大 8 MiB');
+  body.template=await new Promise((resolve,reject)=>{
+   const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('读取失败'));r.readAsDataURL(file);
+  });
+  body.overwrite=$('overwrite').checked;body.pair=$('fillPair').value.trim();
+ }
+ $('makeReport').disabled=true;
+ try{
+  const result=await api('accept',body);
+  if(seq!==acceptSeq)return;
+  $('delivered').textContent=result.note;
+  if(result.files){
+   $('delivered').append(document.createElement('br'),document.createTextNode(result.summary));
+   for(const f of result.files)$('delivered').append(link(f,f.split('/').pop()));
+   return;
+  }
+  const plan=result.plan;
+  if(plan.devices.some(id=>!available.includes(id))&&!plan.issues.length)plan.issues.push('目标卡未显示为空闲，请刷新测试中心后重试。');
+  $('acceptCommands').textContent=plan.total+' 条正式命令 · 使用设备 '+plan.devices.join(',')+'\n'+plan.commands;
+  $('acceptIssues').textContent=plan.issues.join(' / ');
+  $('acceptOK').disabled=!!plan.issues.length;
+  $('acceptPreview').hidden=false;acceptToken=plan.ticket;
+ }finally{$('makeReport').disabled=false;}
+});
+$('acceptOK').onchange=()=>{$('acceptStart').disabled=!acceptToken||!$('acceptOK').checked||job.active;};
+$('acceptStart').onclick=run(async()=>{
+ const ticket=acceptToken;resetAccept();
+ update(await api('start',{ticket,confirm:true}));await tab('jobs');
+});

@@ -1,0 +1,10 @@
+name: 双卡综合性能验收
+settings: {devices: [0, 1], repeat: 3, warmup: 1}
+tests:
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}
+  - {type: h2d, backend: default, metric: latency, size: 4KB}
+  - {type: d2h, backend: default, metric: latency, size: 4KB}
+  - {type: matrix, backend: urma, metric: bw, size: 4MB}
+  - {type: matrix, backend: urma, metric: latency, size: 4KB}
+  - {type: flops, precision: [fp16, bf16, fp32, int8]}

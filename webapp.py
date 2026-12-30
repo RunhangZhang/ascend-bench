@@ -33,7 +33,7 @@ BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
 REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
-DOWNLOADS = {'doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+DOWNLOADS = {'acceptance.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
              '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
@@ -211,11 +211,49 @@ class Platform:
         return dict(name=name,devices=sorted(ids,key=int),total=total,commands='\n'.join(commands),
                     issues=issues, tasks=len(tasks))
 
-    def prepare(self, text):
+    def acceptance(self,data):
+        import acceptance
+        import yaml
+        paths=[]
+        for rel in data.get('history',[]):
+            path=existing(self.root,rel)
+            if path.name not in ('batch.json','rows.json'):
+                raise ValueError('请选择批次或单项原始结果')
+            paths.append(path.parent if path.name=='batch.json' else path)
+        if data.get('action')=='test' and paths:
+            raise ValueError('全测请清除历史选择')
+        cfg=None
+        if data.get('yaml'):
+            req={k:data[k] for k in ['yaml','selection','profile'] if k in data}
+            cfg=yaml.safe_load(self.suite(req)['yaml'])
+        action=data.get('action')
+        if not cfg and action!='merge':
+            raise ValueError('请先选择测试方案')
+        ctx,todo,note=acceptance.prepare(cfg,acceptance.collect(paths),action,bench,self.developer,
+                                         data.get('template',''),data.get('overwrite') is True,data.get('pair',''))
+        if not cfg and data.get('profile'):
+            ctx['config']=dict(profile=hardware.load(data['profile']))
+        if todo:
+            plan=self.prepare(yaml.safe_dump(todo,allow_unicode=True),ctx)
+            return dict(note=note,plan=plan)
+        folder=acceptance.folder(self.root)
+        result=acceptance.write(ctx,folder)
+        return dict(note=note,summary=result,files=[str(p.relative_to(self.root))
+                    for p in sorted(folder.iterdir()) if p.name in DOWNLOADS|REPORTS])
+
+    def sources(self):
+        result=[]
+        for name in ('batch.json','rows.json'):
+            for p in self.root.rglob(name):
+                if p.is_file() and p.resolve()==p:
+                    result.append(dict(path=str(p.relative_to(self.root)),time=p.stat().st_mtime))
+        return sorted(result,key=lambda r:-r['time'])
+
+    def prepare(self, text,context=None):
         plan = self.plan(text)
         with self.lock:
             key = secrets.token_urlsafe(18)
-            self.preview = (key,time.monotonic(),text,plan)
+            self.preview = (key,time.monotonic(),text,plan,context)
             return dict(plan, ticket=key)
 
     def start(self, data):
@@ -224,7 +262,7 @@ class Platform:
                 raise ValueError('已有任务执行中或服务正在退出')
             if data.get('confirm') is not True or not self.preview or data.get('ticket')!=self.preview[0]:
                 raise ValueError('请先预览并明确确认使用权')
-            _,created,text,plan = self.preview
+            _,created,text,plan,context = self.preview
             self.preview = None
             if time.monotonic()-created>300 or plan!=self.plan(text):
                 raise ValueError('预览已过期或配置已变化，请重新预览')
@@ -239,9 +277,13 @@ class Platform:
             runner.save(folder/'web.json',plan)
             env = dict(os.environ, ASCEND_BENCH_CONTROL=str(folder/'control'),
                        ASCEND_BENCH_SCOPE=','.join(plan['devices']))
+            extra=[]
+            if context:
+                runner.save(folder/'accept-input.json',context)
+                extra=['--accept-context',str(folder/'accept-input.json')]
             with (folder/'console.log').open('wb') as log:
                 self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),'run',str(cfg),
-                                               '--yes','--output',str(folder)]+(['--developer'] if self.developer else []),stdout=log,stderr=subprocess.STDOUT,
+                                               '--yes','--output',str(folder)]+extra+(['--developer'] if self.developer else []),stdout=log,stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL,env=env,start_new_session=True)
             self.folder = folder
             return self.status()
@@ -357,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get_content_type()!='application/json':
                 return self.respond({'error':'请求来源或类型错误'},code=403)
             size = int(self.headers.get('Content-Length','0'))
-            if not 0<size<=524288:
+            if not 0<size<=(12*1024**2 if url=='/api/accept' else 524288):
                 raise ValueError('无效请求长度')
             data = json.loads(self.rfile.read(size))
             if not isinstance(data,dict):
@@ -370,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
         if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
             return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
         if post:
+            if url=='/api/accept':
+                return self.respond(app.acceptance(data))
             if url=='/api/network':
                 return self.respond(hardware.inventory(hardware.load(data['name']) if data.get('name') else None))
             if url=='/api/baselines':
@@ -413,6 +457,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(app.monitor())
         elif url=='/api/status':
             return self.respond(app.status())
+        elif url=='/api/sources':
+            return self.respond(app.sources())
         elif url=='/api/history':
             return self.respond(app.history())
         elif url.startswith('/files/'):

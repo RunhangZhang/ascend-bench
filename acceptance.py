@@ -1,0 +1,345 @@
+"""Performance acceptance over explicit suites and selected raw result directories."""
+import argparse
+import base64
+import json
+import re
+import socket
+import tempfile
+from collections import defaultdict
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from statistics import mean
+
+import batch
+import galaxy
+import hardware
+import hccl
+import insights
+import runner
+import suites
+
+HEADER=['类型','方式','指标','设备组','设备或卡对','字节或精度','项目','单位']
+
+
+def collect(paths):
+    records=[]
+    seen=set()
+    for source in paths:
+        path=Path(source).resolve()
+        files=[path] if path.is_file() else sorted(path.rglob('rows.json'))
+        if not files:
+            raise ValueError('未找到 rows.json '+str(path))
+        for f in files:
+            if f.name!='rows.json' or f.resolve()!=f or not f.is_file():
+                raise ValueError('请选择本地原始测试结果')
+            if f in seen:
+                continue
+            seen.add(f)
+            task=f.parent/'task.json'
+            if task.is_symlink():
+                raise ValueError('任务信息不能是符号链接')
+            meta=insights.read(task) if task.exists() else {}
+            rows=insights.read(f)
+            if not isinstance(rows,list):
+                raise ValueError('原始数据须为 rows.json 数组')
+            values,_=insights.aggregate(dict(rows=rows))
+            args=meta.get('args',{})
+            records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
+                                failed=sum(r[11]!='PASS' for r in rows),
+                                samples=[[list(k),v] for k,v in values.items()]))
+    return records
+
+
+def index(records):
+    data=defaultdict(list)
+    sources=defaultdict(list)
+    for i,rec in enumerate(records,1):
+        for key,values in rec['samples']:
+            data[tuple(key)].extend(values)
+            sources[tuple(key)].append(str(i))
+    return data,sources
+
+
+def points(job):
+    k,b,m,g,z=job[:5]
+    def key(d,size,item,unit):
+        return (k,b,m,g,d,str(size),item,unit)
+    if k=='hccl':
+        for size in hccl.sizes(z):
+            yield key(g,size,'时延','us')
+            yield key(g,size,'算法带宽','GB/s')
+    elif k=='flops':
+        yield key(g,z,'算力','TOPS' if z=='int8' else 'TFLOPS')
+    elif m=='latency':
+        yield key(g,z,'时延','ns')
+    elif k=='p2p':
+        for item in ('单向','双向'):
+            yield key(g,z,item,'GB/s')
+    elif z=='ladder':
+        for power in range(1,26):
+            yield key(g,2**power,'带宽','GB/s')
+    else:
+        for d in g.split(','):
+            yield key(d,z,'带宽','GB/s')
+
+
+def retry_task(item,job,repeat):
+    k,b,m,g,z=job[:5]
+    t={key:val for key,val in item.items() if key in batch.COMMON|{'name','unit','target'}}
+    t.update(type=k,repeat=repeat)
+    if k=='hccl':
+        t.update({key:val for key,val in item.items() if key in batch.FIELDS[k]})
+        t.update(mode=b,op=m,dtype=g.split()[1])
+    else:
+        t['pair' if k=='p2p' else 'devices']=g
+        if k=='flops':
+            t['precision']=z
+        else:
+            t.update(backend=b,metric=m)
+            if z!='ladder':
+                t['size']=str(z)
+    return t
+
+
+def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,pair=''):
+    try:
+        import openpyxl
+    except ImportError as exc:
+        raise ValueError('性能验收需要 openpyxl，请安装 requirements.txt') from exc
+    if pair and (not re.fullmatch(r'(?:[0-9]|1[0-5]),(?:[0-9]|1[0-5])',pair) or len(set(pair.split(',')))!=2):
+        raise ValueError('请选择有效有向卡对，例如 2,3')
+    if action not in ('merge','test','missing'):
+        raise ValueError('请选择 merge、test 或 missing')
+    if action=='test':
+        records=[]
+    if action!='test' and not records:
+        raise ValueError('请选择至少一个历史结果')
+    if not cfg and action!='merge':
+        raise ValueError('测试和补测需要方案')
+    if len({rec['host'] for rec in records if rec['host']!='未知'})>1:
+        raise ValueError('已选结果来自不同主机，请按主机分别验收')
+    peers={rec['peer'] for rec in records if rec['peer'] and any(
+        row[0][0]=='hccl' and row[0][3].startswith('32P') for row in rec['samples'])}
+    if len(peers)>1:
+        raise ValueError('双机 HCCL 对端不一致，请分别验收')
+    if template:
+        galaxy.fill(base64.b64decode(template,validate=True),{})
+    data,_=index(records)
+    targets={}
+    pending=[]
+    if cfg:
+        flat=suites.flatten(cfg)
+        if any(t.get(k)=='auto' for t in flat for k in ('pair','devices')):
+            raise ValueError('验收方案需要固定设备编号')
+        args=argparse.Namespace(devices=None,dry_run=True,developer=developer)
+        _,plans=batch.prepare(cfg,args,app)
+        for item,(a,jobs,row) in zip(flat,plans):
+            before=len(pending)
+            reusable=False
+            for job in jobs:
+                keys=list(points(job))
+                need=0
+                for key in keys:
+                    spec=[a.repeat,item.get('target'),item.get('unit')]
+                    if key in targets and targets[key]!=spec:
+                        raise ValueError('同一指标存在不同轮次或目标，请拆分方案')
+                    targets[key]=spec
+                    reusable=reusable or key in data
+                    need=max(need,a.repeat-len(data.get(key,[])))
+                if action=='missing' and need:
+                    if job[0]=='hccl':
+                        for z in hccl.sizes(job[4]):
+                            gap=max(a.repeat-len(data.get(key,[])) for key in keys if key[5]==str(z))
+                            if gap>0:
+                                pending.append(dict(retry_task(item,job,gap),size=str(z)))
+                    else:
+                        pending.append(retry_task(item,job,need))
+            if action=='missing' and not reusable:
+                pending[before:]=[item]
+        if action=='test':
+            pending=flat
+    if action=='missing':
+        for rec in records:
+            if rec['host'] not in ('未知',socket.gethostname()):
+                raise ValueError('补测不能复用其他主机的历史结果，请核对来源')
+            for key,_ in rec['samples']:
+                if key[0]=='hccl' and key[3].startswith('32P') and tuple(key) in targets:
+                    if not rec['peer'] or any(batch.option('hosts',t.get('hosts',''))!=rec['peer']
+                            for t in flat if t.get('ranks')==32):
+                        raise ValueError('双机 HCCL 节点不一致或未知')
+        pending=list({json.dumps(t,sort_keys=True):t for t in pending}.values())
+        compact={}
+        for t in pending:
+            # Collapse just one dimension, never produce a Cartesian product.
+            axis='precision' if t['type']=='flops' else 'size'
+            if t['type']=='hccl' or axis not in t or isinstance(t[axis],list) or t[axis]=='all':
+                compact[len(compact)]=t
+                continue
+            stamp=json.dumps({k:v for k,v in t.items() if k!=axis},sort_keys=True)
+            if stamp not in compact:
+                compact[stamp]=dict(t,**{axis:[]})
+            compact[stamp][axis].append(t[axis])
+        pending=list(compact.values())
+    if pending and len(pending)>256:
+        raise ValueError('待测任务超过 256 项，请按设备组或测试方向拆分方案')
+    missing=sum(len(data.get(k,[]))<v[0] for k,v in targets.items())
+    # Copied global device lists must not become YAML anchors in the execution plan.
+    todo=dict(name='性能验收',tests=json.loads(json.dumps(pending))) if pending else None
+    if todo and cfg.get('profile'):
+        todo['profile']=cfg['profile']
+    context=dict(action=action,records=records,targets=[[list(k),v] for k,v in targets.items()],
+                 config=cfg,template=template,overwrite=overwrite,pair=pair)
+    note=f'历史来源 {len(records)} · 已有 {len(data)} 组 · 计划 {len(targets)} 组 · 缺样 {missing} 组'
+    return context,todo,note
+
+
+def write(context,out,new=None):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font,PatternFill
+    records=context['records']+(collect([new]) if new else [])
+    data,sources=index(records)
+    targets={tuple(k):spec for k,spec in context['targets']}
+    cfg=context['config'] or {}
+    profile=cfg.get('profile')
+    table=[HEADER+['样本数','原始均值','验收线','达成率(%)','结论','来源编号','目标来源']]
+    gaps=[HEADER+['要求轮次','成功样本','还缺']]
+    trace=[['来源编号','主机','目录','有效指标组','失败记录数']]
+    for i,r in enumerate(records,1):
+        trace.append([i,r['host'],r['path'],len(r['samples']),r['failed']])
+    accepted={}
+    for key in sorted(targets or data):
+        repeat,limit,unit=targets.get(key,(1,None,None))
+        values=data.get(key,[])
+        avg=mean(values) if values else None
+        source='手工' if unit else '仅采集'
+        if unit and unit!=key[7]:
+            limit,source=None,'仅采集'
+        if not unit and profile:
+            k,b,m,g,d,z,item,u=key
+            limit,source=hardware.match(profile,k,b,m,g,z,item,u)
+        rate=None
+        verdict=source
+        if len(values)<repeat:
+            gaps.append([*key,repeat,len(values),repeat-len(values)])
+            verdict='缺样'
+        else:
+            accepted[key]=avg
+            if limit:
+                rate=100*(limit/avg if key[7] in ('ns','us') else avg/limit)
+                verdict='达标' if rate>=100 else '未达标'
+        table.append([*key,len(values),avg,limit,rate,verdict,','.join(sources[key]),source])
+    tables={'性能验收':table,'缺失项':gaps,'数据来源':trace}
+    out.mkdir(mode=0o700,parents=True,exist_ok=False)
+    if context['template']:
+        pair=context.get('pair')
+        fill_values={k:v for k,v in accepted.items() if k[0]!='p2p' or not pair or k[3]==pair}
+        raw,log=galaxy.fill(base64.b64decode(context['template']),fill_values,context['overwrite'])
+        (out/'galaxy.xlsx').write_bytes(raw)
+        tables['回填记录']=log
+    summary=f'共 {len(table)-1} 组 · 达标 {sum(r[12]=="达标" for r in table[1:])} · 未达标 {sum(r[12]=="未达标" for r in table[1:])} · 缺样 {len(gaps)-1}'
+    if '回填记录' in tables:
+        summary+=f' · 原表写入 {sum(r[-1] in ("写入","新增明细") for r in log)} 格'
+    book=Workbook()
+    book.remove(book.active)
+    html=['<!doctype html><meta charset="utf-8"><title>性能验收报告</title><style>body{margin:4%;font:15px system-ui;color:#193750}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px}th{background:#17354d;color:white;position:sticky;top:0}tr:nth-child(even){background:#edf5f7}.scroll{overflow:auto;max-height:65vh}</style>',
+          '<h1>性能验收报告</h1><p>'+summary+'</p><p>仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
+    if profile:
+        html.append('<p>'+escape(hardware.summary(profile))+'</p>')
+        hardware.sheets(book,profile)
+    for i,(name,rows) in enumerate(tables.items()):
+        ws=book.create_sheet(name,i)
+        for row in rows:
+            ws.append(batch.spreadsheet_safe(row))
+        for cell in ws[1]:
+            cell.fill=PatternFill('solid',fgColor='16354E')
+            cell.font=Font(bold=True,color='FFFFFF')
+            ws.column_dimensions[cell.column_letter].width=54 if cell.value=='目录' else 18
+        ws.freeze_panes='B2'
+        ws.auto_filter.ref=ws.dimensions
+        html.append('<h2>'+name+'</h2>'+insights.table(rows[0],rows[1:]))
+    book.save(out/'acceptance.xlsx')
+    (out/'report.html').write_text(''.join(html),encoding='utf8')
+    runner.save(out/'acceptance.json',dict(summary=summary,action=context['action'],tables=tables,config=cfg))
+    print(summary,out/'acceptance.xlsx')
+    return summary
+
+
+def folder(root):
+    return root/datetime.now().strftime('accept-%Y%m%d-%H%M%S-%f')
+
+
+def cli(argv,app):
+    import yaml
+    p=argparse.ArgumentParser(prog='ascend-bench accept')
+    p.add_argument('config',nargs='?',type=Path)
+    p.add_argument('--action',choices=['merge','test','missing'],default='merge')
+    p.add_argument('--history',type=Path,nargs='+',action='extend',default=[])
+    p.add_argument('--galaxy',type=Path)
+    p.add_argument('--galaxy-pair',default='',help='原表 P2P 只使用指定有向卡对，如 2,3')
+    p.add_argument('--overwrite',action='store_true')
+    p.add_argument('--profile')
+    p.add_argument('--devices',help='按顺序替换方案中的卡组或卡对')
+    p.add_argument('--developer',action='store_true')
+    p.add_argument('--dry-run',action='store_true')
+    p.add_argument('--yes',action='store_true')
+    p.add_argument('--output',type=Path,default=Path('results'))
+    args=p.parse_args(argv)
+    if args.overwrite and not args.galaxy:
+        p.error('--overwrite 需要 --galaxy')
+    if args.galaxy and args.galaxy.stat().st_size>8*1024**2:
+        p.error('原表最大 8 MiB')
+    if args.action=='test' and args.history:
+        p.error('全测不使用历史结果，请移除 --history 或选择 missing')
+    cfg=batch.load_config(args.config) if args.config else None
+    if args.devices:
+        if not cfg:
+            p.error('--devices 需要指定目标方案')
+        cfg=suites.select(cfg,list(range(1,len(cfg['tests'])+1)),args.devices)
+    if cfg and args.profile:
+        hardware.attach(cfg,args.profile)
+    template=base64.b64encode(args.galaxy.read_bytes()).decode() if args.galaxy else ''
+    ctx,todo,note=prepare(cfg,collect(args.history),args.action,app,args.developer,template,args.overwrite,args.galaxy_pair)
+    if args.profile and not cfg:
+        ctx['config']=dict(profile=hardware.load(args.profile))
+    print(note)
+    if not todo:
+        if not args.dry_run:
+            write(ctx,folder(args.output))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        args.config=Path(tmp)/'run.yaml'
+        args.config.write_text(yaml.safe_dump(todo,allow_unicode=True))
+        args.devices=None
+        args.acceptance=ctx
+        batch.execute(args,app)
+
+
+def menu(app,developer):
+    import shlex
+    print('1 合并历史   2 一键测试   3 补测缺失项')
+    action={'1':'merge','2':'test','3':'missing'}.get(input('选择操作，回车返回 > ').strip())
+    if not action:
+        return
+    argv=['--action',action]+(['--developer'] if developer else [])
+    cfg=input('方案 YAML 或 Excel 路径（合并时可留空，测试默认双卡综合）> ').strip()
+    if cfg or action!='merge':
+        argv.insert(0,cfg or str(batch.TEMPLATES/'acceptance.yaml'))
+        ids=input('指定卡号或卡对（回车保留）> ').strip()
+        if ids:
+            argv+=['--devices',ids]
+    if action!='test':
+        for path in shlex.split(input('历史目录，多个用空格分隔 > ')):
+            argv+=['--history',path]
+    profile=input('硬件规格名称，回车保留 > ').strip()
+    if profile:
+        argv+=['--profile',profile]
+    source=input('银河 PR .xlsx 路径，回车跳过 > ').strip()
+    if source:
+        argv+=['--galaxy',source]
+        pair=input('回填 P2P 卡对，例如 2,3（回车跳过冲突）> ').strip()
+        if pair:
+            argv+=['--galaxy-pair',pair]
+        if input('允许在副本内更新已有实测数值？输入 y > ')=='y':
+            argv+=['--overwrite']
+    cli(argv,app)

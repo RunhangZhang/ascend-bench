@@ -1,0 +1,31 @@
+name: 银河 PR · 单机 16 卡整机验收含 UBMEM
+# Only on a reserved 16-card node. Verify the directed P2P pair and HCCL sizes.
+settings: {devices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], repeat: 1}
+tests:
+  - {type: flops, precision: all}
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}
+  - {type: h2d, backend: default, metric: latency}
+  - {type: d2h, backend: default, metric: latency}
+  - {type: p2p, pair: [2, 3], backend: urma, metric: bw}
+  - {type: p2p, pair: [2, 3], backend: urma, metric: latency}
+  - {type: hccl, ranks: 16, mode: [aiv, ccu], op: all_reduce, dtype: fp32, size: 4KB}
+  - {type: hccl, ranks: 16, mode: [aiv, ccu], op: all_reduce, dtype: fp32, size: 1GB}
+  - {type: h2d, devices: [0], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 1], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 2], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 1, 2, 3], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 2, 4, 6], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 1, 6, 7], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 1, 2, 3, 4, 5, 6, 7], backend: ubmem, metric: bw}
+  - {type: h2d, devices: [0, 2, 4, 6, 8, 10, 12, 14], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 1], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 2], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 1, 2, 3], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 2, 4, 6], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 1, 6, 7], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 1, 2, 3, 4, 5, 6, 7], backend: ubmem, metric: bw}
+  - {type: d2h, devices: [0, 2, 4, 6, 8, 10, 12, 14], backend: ubmem, metric: bw}
+  - {type: p2p, pair: [2, 3], backend: ubmem, metric: bw}
+  - {type: p2p, pair: [2, 3], backend: ubmem, metric: latency}

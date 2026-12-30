@@ -1,6 +1,8 @@
-# Ascend Bench V2.2.2
+# Ascend Bench V2.3
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+
+**V2.3 验证范围**　101 项离线测试通过。浏览器模拟验证全测、合并、补测、原表上传和下载。使用历史记录复算均值，使用模拟样本在银河 PR 原表副本上逐格校验 102 个写入位置。本版没有连接真实 NPU。
 
 **V2.2.2 验证范围**　89 项离线测试通过。浏览器在模拟设备上验证了新建基线、保存、重新加载、另存和验收线匹配。本版未在真实 NPU 上复测。
 
@@ -30,7 +32,69 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V2.2.2 在页面填写验收基线
+## V2.3 性能验收报告
+
+Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个历史批次合并、补齐缺失的成功轮次，以及在银河 PR 工作簿副本中回填指标。先安装 requirements.txt 中的 PyYAML 和 openpyxl。验收输入为本工具生成的原始 rows.json 和关联任务元数据，单独的历史 Excel 汇总表不能代替原始样本。
+
+### Web 操作
+
+1. 打开「性能验收报告」。选择「合并历史」可在只读服务中使用，不启动设备测试。勾选历史批次或单项，选择「仅历史 · 全部指标」即可合并。选择具体目标方案时只统计方案要求的指标并列出缺样项。
+2. 要跑新数据，先在「测试中心」选择已分配的空闲卡，回到「性能验收报告」选择「一键测试」或「复用历史 · 仅补缺失项」，选择目标方案。按需勾选「沿用测试中心顶部选卡」。未勾选时使用模板原有卡号。整机方案保留固定卡组，请勿替换。
+3. 自定义方案可先在「测试中心 → 方案与验收」载入 YAML 或标准测试方案 Excel，完成编辑后应用，再选「测试中心当前 YAML」。验收规格可单独选择。方案内手工目标优先。
+4. 如需回填，请上传可信的银河 PR 原始 .xlsx 工作簿。多卡对可填写有向卡对，例如 2,3。默认保留已有数值，勾选允许替换后才会更新副本中匹配的数字。
+5. 合并后直接下载报告。全测和补测请先预览命令、确认卡号和资源使用权，再启动。完成后从「历史报告」选择路径含 /acceptance/ 的报告。若没有缺失项，会直接出表。
+
+![模拟设备下只补测 D2H 的预览](docs/acceptance.png)
+
+### Shell 操作
+
+运行 `./ascend-bench`，选择 **13 性能验收报告**。也可以用下列命令。示例路径和卡号请换成实际值。
+
+```bash
+# 合并两个历史批次并回填工作簿副本，不启动打流
+./ascend-bench accept --history results/batch-A results/web-B/batch-C \
+  --galaxy ./galaxy-original.xlsx --galaxy-pair 2,3
+
+# 全测前先预览。已获分配后去掉 --dry-run，确认命令后执行
+./ascend-bench accept templates/acceptance.yaml --action test --devices 8,9 --dry-run
+
+# 按目标方案筛选历史数据并生成缺样清单
+./ascend-bench accept templates/quick.yaml --devices 8 --history results/batch-A
+
+# 复用原始样本，仅执行缺失项。全部满足则不占卡
+./ascend-bench accept templates/quick.yaml --devices 8 --action missing \
+  --history results/batch-A results/batch-B --galaxy ./galaxy-original.xlsx
+```
+
+`--action` 支持 merge（默认）、test 和 missing。test 不接收历史数据。missing 至少需要一份历史来源。可用 --profile 指定已保存的硬件规格，用 --output 指定结果根目录。--overwrite 仅允许在银河 PR 副本中更新已有数字。--dry-run 只预览，不生成最终报告。验收方案需要固定卡号，避免 auto 导致历史匹配和执行卡号不一致。
+
+### 测试范围
+
+| 模板 | 范围 |
+|---|---|
+| [quick.yaml](templates/quick.yaml) | 单卡 H2D、D2H 4 KB 时延，推荐首次验证 |
+| [acceptance.yaml](templates/acceptance.yaml) | 双卡 H2D、D2H 阶梯带宽和时延、URMA 双向卡对矩阵、四种精度算力，预热 1 次、实测 3 次 |
+| [galaxy_16p.yaml](templates/galaxy_16p.yaml) | **需要完整 16 卡**。逐卡算力、ACL 阶梯、时延、2 → 3 URMA、16P AIV 与 CCU 的 FP32 AllReduce，含 4 KB 和 1 GB |
+| [galaxy_16p_ub.yaml](templates/developer/galaxy_16p_ub.yaml) | 完整 16 卡方案另加 UBMEM 八组搬运拓扑和有向卡对，需要 --developer 和独立扩展 |
+
+整机模板的设备分组是示例，运行前应核对实际拓扑与授权。双机请使用单独的 hccl_32p.yaml 并替换示例地址与网卡。不会自动扩展到其他节点。Web 沿用授权列表、预览票据、启动前及每条命令前的占用检查。
+
+### 合并与补测口径
+
+- 按测试类型、通信方式、指标、设备组、设备或有向卡对、字节或精度、项目和单位匹配。相同 rows.json 路径只计算一次。不同路径即使是复制件也会被计为独立来源。仅成功样本参与等权算术平均，预热、失败记录不计。未剔除尖峰。
+- 已知不同主机或不同双机对端的结果拒绝合并。缺少主机元数据时标为未知。请自行确认同一机器的芯片、拓扑、驱动、CANN 等版本和测试条件可比。补测前确认相关历史任务已完成。
+- 每个指标用目标轮数减已有成功样本数。单条命令同时产出多个指标时，按最大缺口执行，伴随输出的有效样本一并统计。例如 P2P 单向和双向带宽共用一次命令。ACL 按 2 B 至 32 MB 的 25 档检查，缺档须重新跑所在卡的整条阶梯。其他版本工具若未提供某档仍会显示缺样。HCCL 可按单档补测。
+- 缺样、未设置验收线和未达标分别展示。未达到目标值不会自动重跑。中途暂停或失败后，可将之前的来源与本轮新增批次一同选中再次补测。单份补测计划上限 256 项，超出时按卡组或测试方向拆分。
+
+### 输出和原表映射
+
+仅合并时写入 results/accept-时间戳/，实际测试时写入批次目录的 acceptance/。acceptance.xlsx 包含性能验收、缺失项、数据来源和可选的回填记录、硬件规格；report.html 供浏览，acceptance.json 供后续处理。galaxy.xlsx 是原表副本。报告包含本机路径与环境信息，外发前请检查。
+
+- 支持银河 PR 伙伴出口降 bin 测试表的「性能规格数据」、H2D/D2H 阶梯与 UBMEM 明细、超内 HCCL 及对应实测表。依据表头、单位和设备标识识别，支持原表中的共享字符串和内联字符串。仅接受无宏、未加密、最大 8 MiB 的可信 .xlsx 文件。原表由用户提供，仓库不包含实机工作簿。
+- 16 卡算力需集齐 0–15 卡才写总值和每卡平均。搬运带宽按卡组、卡号、档位匹配，组内均值需完整卡组。单卡 ACL 结果不会冒充并发多卡拓扑。P2P 汇总遇到多个卡对时跳过歧义项，或按指定方向筛选。HCCL 按 16P/32P FP32 默认迭代口径匹配，1 GB 对应汇总区，成套时延和算法带宽可补充缺少的明细行。
+- 只写成功且样本足够的数值。默认填空及追加匹配的 HCCL 明细，不替换已有数字；覆盖选项作用于所有匹配区域，包括汇总及明细。保留公式、文本、图片和未匹配工作表。不会生成 MC2、HBM、推理等本工具没有采集的数据。请以「回填记录」核对每个地址、旧值、新值和跳过原因。
+
+## 在页面填写验收基线
 
 标准模式可直接填写 11 个常用指标，开发者模式额外提供 3 个 P2P UBMEM 指标。编辑规格无需占卡。在仓库目录执行以下命令，然后按 [Web 测试平台](#web-测试平台) 的说明登录。
 
@@ -105,7 +169,7 @@ Web 只推荐授权范围内显示健康空闲的卡。卡数不足时不会扩�
 
 ### 按方向和范围选择模板
 
-Web 在「方案与验收」选择 H2D、D2H、P2P 或 HCCL。Shell 选 **9 测试方案与表格验收**，或用 `./ascend-bench templates` 查看 22 个标准模板。开发者模式另有 9 个模板。单卡、逐卡和多卡组是不同的执行方式，逐卡会分别生成命令，多卡组向单条命令传入设备列表。模板中的 0、1 是示例卡号，使用前请替换。
+Web 在「方案与验收」选择 H2D、D2H、P2P 或 HCCL。Shell 选 **9 测试方案与表格验收**，或用 `./ascend-bench templates` 查看 24 个标准模板。开发者模式另有 10 个模板。单卡、逐卡和多卡组是不同的执行方式，逐卡会分别生成命令，多卡组向单条命令传入设备列表。模板中的 0、1 是示例卡号，使用前请替换。
 
 | 模板前缀 | 方式 | 范围后缀 |
 |---|---|---|
@@ -149,7 +213,7 @@ Shell 选 **10**，或运行 `./ascend-bench network --profile 示例规格`。W
 
 ### 标准模式
 
-默认只需要与测试项目匹配的标准软件。普通全测、矩阵和七套标准模板均不调用 ascend-dmi-ub。H2D / D2H 带宽使用 ACL 自动阶梯，时延使用标准 ascend-dmi。P2P 和矩阵使用 URMA。HCCL 的 UB 链路查询与 UBMEM 性能测试是独立功能，标准模式仍可检查链路。
+默认只需要与测试项目匹配的标准软件。普通全测、矩阵和标准模板均不调用 ascend-dmi-ub。H2D / D2H 带宽使用 ACL 自动阶梯，时延使用标准 ascend-dmi。P2P 和矩阵使用 URMA。HCCL 的 UB 链路查询与 UBMEM 性能测试是独立功能，标准模式仍可检查链路。
 
 | 组件 | 默认查找方式 | 多版本环境指定方法 |
 | --- | --- | --- |
@@ -545,14 +609,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.2.2.zip*
+ls dist/Ascend-Bench-v2.3.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.2.2.zip.sha256
-unzip Ascend-Bench-v2.2.2.zip
+sha256sum -c Ascend-Bench-v2.3.zip.sha256
+unzip Ascend-Bench-v2.3.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
