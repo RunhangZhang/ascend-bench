@@ -32,6 +32,9 @@ FIELDS = {
 
 
 def load_config(path):
+    # Accept legacy paths to bundled UBMEM templates without listing duplicates.
+    if not path.exists() and path.parent.resolve()==TEMPLATES/'developer' and path.suffix=='.yaml':
+        path=TEMPLATES/path.name
     if path.suffix.lower()=='.xlsx':
         if path.stat().st_size>350000:
             raise ValueError('方案文件过大')
@@ -131,7 +134,6 @@ def prepare(config, args, app):
             if kind=='p2p' and 'pair' not in opts:
                 raise ValueError('请指定 pair')
             a = app.parser_for_tests().parse_args([kind])
-            a.developer=getattr(args,'developer',False)
             for k,v in opts.items():
                 if k not in ('name','type','unit','target'):
                     setattr(a,k,option(k,v))
@@ -318,7 +320,7 @@ def execute(args, app):
 
 def cli(argv,app):
     if argv[0]=='templates':
-        for path in sorted(TEMPLATES.rglob('*.yaml') if '--developer' in argv else TEMPLATES.glob('*.yaml')):
+        for path in sorted(TEMPLATES.glob('*.yaml')):
             print(path)
         return
     parser = argparse.ArgumentParser(prog='ascend-bench '+argv[0])
@@ -326,18 +328,17 @@ def cli(argv,app):
         parser.add_argument('--profile')
     if argv[0]=='suite':
         parser.add_argument('config',type=Path,nargs='?')
-        parser.add_argument('--developer',action='store_true')
         parser.add_argument('--save',type=Path)
         parser.add_argument('--select')
         parser.add_argument('--devices',default='')
         a=parser.parse_args(argv[1:])
         if not a.config:
-            return suites.menu(app,a.developer)
+            return suites.menu(app)
         cfg=hardware.attach(load_config(a.config),a.profile)
         check_fields(cfg,{'name','settings','tests','profile'})
         ids=list(map(int,a.select.split(','))) if a.select else list(range(1,len(cfg['tests'])+1))
         cfg=suites.select(cfg,ids,a.devices)
-        prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=a.developer),app)
+        prepare(cfg,argparse.Namespace(devices=None,dry_run=True),app)
         if not a.save or a.save.suffix not in ('.yaml','.xlsx'):
             raise ValueError('请用 --save 指定新的 .yaml 或 .xlsx 文件')
         import yaml
@@ -357,7 +358,6 @@ def cli(argv,app):
         runner.save(root/'batch.json',state)
         print(root/'report.html')
         return
-    parser.add_argument('--developer',action='store_true')
     parser.add_argument('config',type=Path)
     parser.add_argument('--devices')
     parser.add_argument('--output',type=Path,default=Path('results'))

@@ -41,69 +41,72 @@ class EnvironmentTests(unittest.TestCase):
         (self.root/'ascend-toolkit/latest').mkdir(parents=True)
         self.assertEqual(diagnostics.discover()[0],cann)
         self.assertEqual(environment.dmi_path(),self.standard)
-        self.assertEqual(environment.command('urma'),str(self.standard))
+        self.assertEqual(environment.command('p2p','urma'),str(self.standard))
         os.environ['BENCH_CANN_HOME']=str(self.root/'alternate')
         self.assertEqual(diagnostics.discover()[0],self.root/'alternate')
         os.environ['BENCH_DMI_DIR']=str(self.root)
         self.assertEqual(environment.dmi_path(),self.root/'ascend-dmi')
 
-    def test_sibling_only(self):
-        other=self.binary(self.root/'ascend-dmi-ub')
-        self.assertIn(str(self.ext),environment.developer_issue())
-        self.ext.symlink_to(other)
-        self.assertTrue(environment.developer_issue())
-        self.ext.unlink()
+    def test_no_substitution(self):
+        self.assertIn('ascend-dmi-ub',environment.issue(environment.UB))
+        self.assertFalse(environment.issue(environment.STANDARD))
         self.ext.symlink_to(self.standard)
-        self.assertTrue(environment.developer_issue())
+        self.assertIn('独立',environment.issue(environment.UB))
         self.ext.unlink()
         self.binary(self.ext)
-        self.assertEqual(environment.developer_issue(),'')
+        self.assertEqual(environment.issue(environment.UB),'')
         self.ext.chmod(0o600)
-        self.assertTrue(environment.developer_issue())
+        self.assertTrue(environment.issue(environment.UB))
 
-    def test_modes(self):
-        a=bench.parser_for_tests().parse_args(['all'])
-        self.assertFalse(any(j[1]=='ubmem' for j in bench.plan(a)))
-        a.backend='ubmem'
-        with self.assertRaisesRegex(ValueError,'开发者模式'):
-            bench.plan(a)
-        a.developer=True
-        with self.assertRaisesRegex(ValueError,'ascend-dmi-ub'):
-            bench.plan(a)
+    def test_ub_only(self):
+        self.standard.unlink()
         self.binary(self.ext)
-        a.backend='all'
+        self.assertEqual(environment.dmi_path(True),self.ext)
+        self.assertFalse(environment.issue(environment.UB))
+        self.assertTrue(environment.issue(environment.STANDARD))
+        a=bench.parser_for_tests().parse_args('h2d --backend acl --devices 2,3'.split())
+        self.assertEqual(bench.plan(a)[0][5][0],str(self.ext))
+
+    def test_routes(self):
+        self.binary(self.ext)
+        a=bench.parser_for_tests().parse_args(['all'])
         jobs=bench.plan(a)
         self.assertEqual(len(jobs),211)
-        self.assertEqual({j[5][0] for j in jobs if j[1]=='ubmem'},{str(self.ext)})
+        self.assertEqual({j[:3] for j in jobs},set(bench.TESTS))
+        for k,b,m,g,z,cmd,ids in jobs:
+            tool=self.standard if (k,b)==('p2p','urma') else self.ext
+            self.assertEqual(cmd[0],str(tool))
+            if '-d' in cmd:
+                self.assertEqual(cmd[cmd.index('-d')+1],','.join(ids))
 
-    def test_yaml_and_web_gate(self):
-        self.binary(self.ext)
-        f=batch.TEMPLATES/'developer/ubmem.yaml'
+    def test_templates_always_visible(self):
+        f=batch.TEMPLATES/'ubmem.yaml'
         text=f.read_text()
         api=webapp.Platform(self.root,{'0'})
-        self.assertNotIn('ubmem',api.templates)
-        with self.assertRaisesRegex(ValueError,'开发者模式'):
-            api.plan(text)
-        with self.assertRaisesRegex(ValueError,'开发者模式'):
+        self.assertEqual(api.templates['ubmem'],text)
+        self.assertEqual(batch.load_config(f),batch.load_config(f.parent/'developer'/f.name))
+        self.assertIn('ascend-dmi-ub',api.plan(text)['commands'])
+        self.binary(self.ext)
+        self.assertIn(str(self.ext),api.plan(text)['commands'])
+        with contextlib.redirect_stdout(io.StringIO()):
             batch.cli(['run',str(f),'--dry-run'],bench)
-        dev=webapp.Platform(self.root,{'0'},developer=True)
-        self.assertIn('ubmem',dev.templates)
-        self.assertIn(str(self.ext),dev.plan(text)['commands'])
-        self.ext.unlink()
-        with self.assertRaisesRegex(ValueError,'ascend-dmi-ub'):
-            dev.plan(text)
+
+    def test_missing_tool_stops_before_execution(self):
+        a=bench.parser_for_tests().parse_args('h2d --backend acl --devices 0 --yes'.split())
+        with patch('runner.snapshot',side_effect=AssertionError),self.assertRaisesRegex(ValueError,'ascend-dmi-ub'):
+            runner.run(a,bench.plan,bench.parse,bench.report)
 
     def test_diagnostic_views(self):
-        for dev in (False,True):
-            app=webapp.Platform(self.root,{'0'},developer=dev)
-            result=app.doctor({'target':'h2d','developer':not dev})
+        for target in ['h2d','d2h','flops','p2p']:
+            app=webapp.Platform(self.root,{'0'})
+            result=app.doctor({'target':target})
             checks={name:level for level,name,_ in result['checks']}
-            self.assertEqual(checks.get('ascend-dmi-ub'),'FAIL' if dev else None)
-            self.assertEqual(checks['ascend-dmi'],'PASS')
+            self.assertEqual(checks['ascend-dmi-ub'],'FAIL')
+            self.assertEqual(checks.get('ascend-dmi'),'PASS' if target=='p2p' else None)
             self.assertTrue((self.root/result['path']).is_file())
             self.assertTrue((self.root/result['path']).with_suffix('.json').is_file())
-            with self.assertRaises(ValueError):
-                app.doctor({'target':'bad'})
+        with self.assertRaises(ValueError):
+            app.doctor({'target':'bad'})
 
     def test_menu(self):
         opts=bench.parser_for_tests().parse_args([])
@@ -111,8 +114,14 @@ class EnvironmentTests(unittest.TestCase):
             bench.menu(opts)
         cli.assert_called_once_with(['doctor','--target','h2d'])
 
-    def test_resume_does_not_elevate(self):
+    def test_resume_checks_actual_binary_not_obsolete_flag(self):
+        opts=bench.parser_for_tests().parse_args(['h2d','--backend','acl','--devices','0'])
+        args=vars(opts)
+        args['developer']=True
+        (self.root/'task.json').write_text(json.dumps({'host':runner.socket.gethostname(),'args':args,'scheduler':2}))
+        stale=bench.plan(opts)
+        stale[0][5][0]='ascend-dmi'
+        (self.root/'plan.json').write_text(json.dumps([args,stale]))
         a=bench.parser_for_tests().parse_args(['resume',str(self.root)])
-        (self.root/'task.json').write_text(json.dumps({'host':runner.socket.gethostname(),'args':{'developer':True}}))
-        with self.assertRaisesRegex(ValueError,'重新显式'):
+        with self.assertRaisesRegex(ValueError,'计划变化'):
             runner.run(a,bench.plan,bench.parse,bench.report)

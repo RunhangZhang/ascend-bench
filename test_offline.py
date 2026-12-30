@@ -8,8 +8,8 @@ class Tests(unittest.TestCase):
     def test_matrix(self):
         a=NS(kind='all',backend='all',metric='all',size='all',precision='all',devices=None,pair='2,3',cards=16)
         jobs=bench.plan(a)
-        self.assertEqual(len(jobs),49)
-        self.assertEqual(len([j for j in jobs if j[:3]==('p2p','ubmem','bw')]),0)
+        self.assertEqual(len(jobs),211)
+        self.assertEqual(len([j for j in jobs if j[:3]==('p2p','ubmem','bw')]),9)
         self.assertEqual(len([j for j in jobs if j[:3]==('p2p','urma','bw')]),11)
         self.assertEqual(len([j for j in jobs if j[:3]==('h2d','acl','bw')]),1)
         self.assertEqual(len(set(j[3] for j in jobs if j[:3]==('h2d','acl','bw'))),1)

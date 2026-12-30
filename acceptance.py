@@ -112,7 +112,7 @@ def retry_task(item,job,repeat):
     return t
 
 
-def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,pair='',library=''):
+def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library=''):
     try:
         import openpyxl
     except ImportError as exc:
@@ -152,7 +152,7 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
         flat=suites.flatten(cfg)
         if any(t.get(k)=='auto' for t in flat for k in ('pair','devices')):
             raise ValueError('验收方案需要固定设备编号')
-        args=argparse.Namespace(devices=None,dry_run=True,developer=developer)
+        args=argparse.Namespace(devices=None,dry_run=True)
         _,plans=batch.prepare(cfg,args,app)
         for item,(a,jobs,row) in zip(flat,plans):
             before=len(pending)
@@ -380,7 +380,6 @@ def cli(argv,app):
     p.add_argument('--overwrite',action='store_true')
     p.add_argument('--profile')
     p.add_argument('--devices',help='按顺序替换方案中的卡组或卡对')
-    p.add_argument('--developer',action='store_true')
     p.add_argument('--dry-run',action='store_true')
     p.add_argument('--yes',action='store_true')
     p.add_argument('--output',type=Path,default=Path('results'))
@@ -397,7 +396,7 @@ def cli(argv,app):
     if cfg and args.profile:
         hardware.attach(cfg,args.profile)
     template=base64.b64encode(args.galaxy.read_bytes()).decode() if args.galaxy else ''
-    ctx,todo,note=prepare(cfg,collect(args.history),args.action,app,args.developer,template,args.overwrite,args.galaxy_pair,args.report_template)
+    ctx,todo,note=prepare(cfg,collect(args.history),args.action,app,template,args.overwrite,args.galaxy_pair,args.report_template)
     if args.profile and not cfg:
         ctx['config']=dict(profile=hardware.load(args.profile))
     print(note)
@@ -413,7 +412,7 @@ def cli(argv,app):
         batch.execute(args,app)
 
 
-def menu(app,developer):
+def menu(app):
     import shlex
     print('1 合并历史   2 一键测试   3 补测缺失项   4 报告模板管理')
     print('管理命令示例  save 项目A 表格.xlsx --mapping 映射.json --default | list | show 名称 | default 名称 | clear | delete 名称')
@@ -427,7 +426,7 @@ def menu(app,developer):
     action={'1':'merge','2':'test','3':'missing'}.get(choice)
     if not action:
         return
-    argv=['--action',action]+(['--developer'] if developer else [])
+    argv=['--action',action]
     cfg=input('方案 YAML 或 Excel 路径（合并时可留空，测试默认双卡综合）> ').strip()
     if cfg or action!='merge':
         argv.insert(0,cfg or str(batch.TEMPLATES/'acceptance.yaml'))

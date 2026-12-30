@@ -20,62 +20,57 @@ def cann_roots():
     return list(dict.fromkeys(roots))
 
 
-def dmi_dir():
+STANDARD = 'ascend-dmi'
+UB = 'ascend-dmi-ub'
+
+
+def tool(kind, backend):
+    """Matrix jobs also resolve to P2P. HCCL has its own planner."""
+    return STANDARD if kind in ('p2p', 'matrix') and backend == 'urma' else UB
+
+
+def dmi_path(ub=False):
+    name = UB if ub else STANDARD
     explicit = os.getenv('BENCH_DMI_DIR')
     if explicit:
-        return Path(explicit).expanduser().resolve()
-    path = shutil.which('ascend-dmi')
-    if not os.getenv('BENCH_TOOLBOX_HOME') and path and Path(path).is_absolute():
-        return Path(path).resolve().parent
+        return Path(explicit).expanduser().resolve()/name
     toolbox = Path(os.getenv('BENCH_TOOLBOX_HOME') or ASCEND/'toolbox')
-    names = ('Ascend-DMI','ASCEND-DMI','ascend-dmi')
+    if not os.getenv('BENCH_TOOLBOX_HOME'):
+        path = shutil.which(name)
+        if path:
+            return Path(path).absolute()
+        sibling = shutil.which(STANDARD if ub else UB)
+        if sibling and executable(Path(sibling).parent/name):
+            return Path(sibling).absolute().parent/name
     for root in (toolbox/'latest', toolbox):
-        for name in names:
-            directory = root/name/'bin'
-            if executable(directory/'ascend-dmi'):
-                return directory.resolve()
-    matches = {p.parent.resolve() for p in toolbox.glob('*/*/bin/ascend-dmi')
+        for directory in ('Ascend-DMI','ASCEND-DMI','ascend-dmi'):
+            path = root/directory/'bin'/name
+            if executable(path):
+                return path.parent.resolve()/name
+    matches = {p.parent.resolve()/name for p in toolbox.glob('*/*/bin/'+name)
                if p.parents[1].name.lower()=='ascend-dmi' and executable(p)}
     if len(matches)==1:
         return matches.pop()
     if os.getenv('BENCH_TOOLBOX_HOME'):
-        return (toolbox/'latest/Ascend-DMI/bin').resolve()
+        return (toolbox/'latest/Ascend-DMI/bin').resolve()/name
     return None
 
 
-def dmi_path(ub=False):
-    directory = dmi_dir()
-    return directory/('ascend-dmi-ub' if ub else 'ascend-dmi') if directory else None
+def command(kind, backend):
+    name = tool(kind, backend)
+    path = dmi_path(name == UB)
+    if path and not (os.getenv('BENCH_DMI_DIR') or os.getenv('BENCH_TOOLBOX_HOME')):
+        if shutil.which(name):
+            return name
+    return str(path) if path else name
 
 
-def developer_issue():
-    standard = dmi_path()
-    if not standard or not executable(standard):
-        return '找不到标准 ascend-dmi，请加载 Toolbox 或设置 BENCH_DMI_DIR 指向 Ascend-DMI/bin'
-    extension = standard.with_name('ascend-dmi-ub')
-    if not executable(extension):
-        return f'准备开发者环境时需提供匹配的可执行文件 {extension}，不会自动安装'
-    if extension.samefile(standard) or extension.resolve().parent != standard.resolve().parent:
-        return 'ascend-dmi-ub 必须是标准 ascend-dmi 同目录的独立程序'
+def issue(name):
+    path = dmi_path(name == UB)
+    if not path or not shutil.which(str(path)):
+        return f'缺少可执行文件 {path or name}，请加载 Toolbox 或设置 BENCH_DMI_DIR'
+    if name == UB:
+        standard = dmi_path()
+        if standard and standard.is_file() and path.samefile(standard):
+            return 'ascend-dmi-ub 必须是独立程序，请勿用 ascend-dmi 代替'
     return ''
-
-
-def require_developer(enabled):
-    if not enabled:
-        raise ValueError('UBMEM 仅限开发者模式。请先准备同目录的 ascend-dmi-ub，再加 --developer')
-    reason = developer_issue()
-    if reason:
-        raise ValueError(reason)
-
-
-def command(backend):
-    if backend == 'ubmem':
-        require_developer(True)
-    path = dmi_path(backend=='ubmem')
-    if backend!='ubmem' and not os.getenv('BENCH_DMI_DIR') and not os.getenv('BENCH_TOOLBOX_HOME'):
-        # Preserve commands and saved plans when the active Toolbox is on PATH.
-        if shutil.which('ascend-dmi'):
-            return 'ascend-dmi'
-    if path:
-        return str(path)
-    return 'ascend-dmi-ub' if backend == 'ubmem' else 'ascend-dmi'

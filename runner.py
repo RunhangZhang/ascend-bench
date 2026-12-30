@@ -103,16 +103,12 @@ def run(a,plan,parse,report):
         out=Path(a.directory)
         saved=json.loads((out/'task.json').read_text())
         if mode!='status' and saved['host']!=socket.gethostname(): raise ValueError('请在原主机续测')
-        developer=getattr(a,'developer',False)
         vars(a).update(saved['args'])
         a.legacy_schedule='scheduler' not in saved
         if 'execution' not in saved['args']:
             a.execution='serial'
             a.legacy=True
-        if getattr(a,'developer',False) and not developer and mode!='status':
-            raise ValueError('续测开发者任务需重新显式指定 --developer')
-        if mode!='status':
-            a.developer=developer and bool(saved['args'].get('developer',False))
+        vars(a).pop('developer',None)
         for path in (out/'state').glob('*.json'):
             state[int(path.stem)]=json.loads(path.read_text())
     else:
@@ -161,6 +157,11 @@ def run(a,plan,parse,report):
     preview(todo if dry else todo[:3])
     if dry: return
     checkpoint({d for i in todo for d in job(i)[6]})
+    if not collective:
+        import environment
+        for name in sorted({environment.tool(*job(i)[:2]) for i in todo}):
+            reason=environment.issue(name)
+            if reason: raise ValueError(reason)
     for tool in {job(i)[5][0] for i in todo}|{'npu-smi'}:
         if not shutil.which(tool): raise ValueError('缺少 '+tool)
     if collective:

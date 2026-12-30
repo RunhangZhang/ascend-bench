@@ -1,4 +1,4 @@
-name: 开发者 UBMEM
+name: UBMEM · 主机双向带宽
 settings: {devices: [0], repeat: 30, warmup: 2}
 tests:
   - {type: h2d, backend: ubmem, metric: bw, size: 4KB}

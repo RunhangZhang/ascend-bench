@@ -311,7 +311,7 @@ def preferred(name=None):
         return ''
 
 
-def presets(developer=False):
+def presets():
     """Named rules shared by the Web editor and the existing profile matcher."""
     items={}
     def add(key,label,kind,backend,metric,size,unit,**extra):
@@ -319,8 +319,9 @@ def presets(developer=False):
                                            size=size,unit=unit,**extra))
     for k in ('h2d','d2h'):
         add(k+'_bw',k.upper()+' · ACL 阶梯带宽',k,'acl','bw','32MB','GB/s',scope='single')
+        add(k+'_ubmem',k.upper()+' · UBMEM 带宽',k,'ubmem','bw','4KB','GB/s',scope='single')
         add(k+'_lat',k.upper()+' · 单卡时延',k,'default','latency','4KB','ns',scope='single')
-    for transport in (['urma','ubmem'] if developer else ['urma']):
+    for transport in ('urma','ubmem'):
         for direction in ('单向','双向'):
             add(transport+('_uni' if direction=='单向' else '_bi'),
                 'P2P · '+transport.upper()+' '+direction+'带宽','p2p',transport,'bw',
@@ -334,8 +335,8 @@ def presets(developer=False):
     return items
 
 
-def editable(p,developer=False):
-    catalog=presets(developer)
+def editable(p):
+    catalog=presets()
     selected={}
     kept=[]
     for rule in p.get('rules',[]):
@@ -348,7 +349,7 @@ def editable(p,developer=False):
     return selected,kept
 
 
-def save_baselines(data,developer=False):
+def save_baselines(data):
     original=data.get('original')
     if original is not None:
         if not isinstance(original,dict) or original!=load(original.get('name')):
@@ -359,8 +360,8 @@ def save_baselines(data,developer=False):
     p=dict(original or {},name=data.get('name'),cards=data.get('cards'),nodes=data.get('nodes'))
     for key in ('chip','fabric','groups'):
         p[key]=data.get(key,'')
-    _,p['rules']=editable(original or {},developer)
-    catalog=presets(developer)
+    _,p['rules']=editable(original or {})
+    catalog=presets()
     for key,value in values.items():
         if key not in catalog or not isinstance(value,dict):
             raise ValueError('不支持的基线指标')

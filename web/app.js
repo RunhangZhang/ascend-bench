@@ -76,7 +76,7 @@ function explain(resetSize=false){
  if(resetSize)$('size').value=hide?'':choice==='urma:bw'?'4MB':'4KB';
  $('tip').textContent=settings.descriptions[k]+' '+(settings.metrics[choice]||settings.metrics[metric]||'')+
   (k==='hccl'?' 当前算子 '+settings.operations[$('op').value]+'。按升序选择 2、4、8 或 16 卡。':
-  ' 工具 '+(choice.startsWith('ubmem')?'ascend-dmi-ub':'ascend-dmi')+'。')+
+  ' 工具 '+(choice.startsWith('urma:')?'ascend-dmi':'ascend-dmi-ub')+'。')+
   (choice==='urma:bw'?' 使用标准 P2P 带宽命令，实际通路以工具和环境为准。':'');
  invalidate();
 }
@@ -294,14 +294,11 @@ $('diff').onclick=run(async()=>{
 let started=false;
 async function init(){
  settings=await api('info');
- const enabled=settings.developer&&!settings.developerIssue;
- for(const k of ['h2d','p2p']){
-  options[k]=allOptions[k].filter(x=>!x[0].startsWith('ubmem')||enabled);
- }
- options.d2h=options.h2d;options.matrix=options.p2p;options.flops=allOptions.flops;options.hccl=allOptions.hccl;
- $('mode').textContent=$('envMode').textContent=enabled?'开发者模式 · UBMEM 已启用':settings.developer?'开发者模式 · UBMEM 不可用':'标准模式';
- $('paths').textContent='CANN  '+settings.cann+'\nAscend-DMI  '+settings.dmi;
- $('devHint').textContent=settings.developerIssue||(enabled?'UBMEM 扩展已就绪。':'标准模式不需要 UBMEM 扩展。开发者请在 Ascend-DMI/bin 准备 ascend-dmi-ub 后，用 web --developer 启动。');
+ Object.assign(options,allOptions,{d2h:allOptions.h2d,matrix:allOptions.p2p});
+ $('mode').textContent=settings.toolIssues.length?'DMI 工具待检查':'DMI 工具已就绪';
+ $('envMode').textContent='测试工具与环境';
+ $('paths').textContent='CANN  '+settings.cann+'\nP2P URMA  '+settings.dmi+'\n其他 DMI 测试  '+settings.dmiUB;
+ $('toolHint').textContent=['P2P URMA 使用 ascend-dmi。P2P UBMEM、H2D、D2H 和算力使用 ascend-dmi-ub。',...settings.toolIssues].join(' ');
  $('gate').hidden=true;$('shell').hidden=false;
  $('version').textContent='v'+settings.version;
  $('scope').textContent=settings.allowed.length===16?'授权范围 · 0–15':settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';

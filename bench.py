@@ -50,7 +50,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告'])]
     i=0
     while i<len(stages):
         key,title,opts=stages[i]
@@ -70,7 +70,7 @@ def menu(a):
             stages=stages[:1]
             if v=='性能验收报告':
                 import acceptance
-                acceptance.menu(sys.modules[__name__],a.developer)
+                acceptance.menu(sys.modules[__name__])
                 continue
             if v in ('硬件与组网','硬件规格库','推荐参数测试'):
                 import catalog,hardware
@@ -96,7 +96,7 @@ def menu(a):
             if v=='测试方案与表格验收':
                 import suites
                 try:
-                    suites.menu(sys.modules[__name__],a.developer)
+                    suites.menu(sys.modules[__name__])
                 except (OSError,ValueError,KeyError,TypeError,ImportError) as exc:
                     print('方案错误',exc)
                 continue
@@ -109,21 +109,9 @@ def menu(a):
                     print('未知诊断目标')
                     continue
                 try:
-                    diagnostics.cli(['doctor','--target',target]+(['--developer'] if a.developer else []))
+                    diagnostics.cli(['doctor','--target',target])
                 except SystemExit as exc:
                     if exc.code!=1: raise
-                continue
-            if v=='开发者模式 UBMEM':
-                if a.developer:
-                    a.developer=False
-                    print('已恢复标准模式')
-                else:
-                    issue=environment.developer_issue()
-                    if issue:
-                        print(issue)
-                    elif input('仅对本次会话启用 UBMEM？输入 y 确认 > ').strip().lower()=='y':
-                        a.developer=True
-                        print('开发者模式已启用')
                 continue
             if v in KINDS+['hccl','matrix']:
                 import catalog
@@ -132,7 +120,11 @@ def menu(a):
                 import hccl
                 return hccl.menu(a,choose)
             if v=='matrix':
-                a.kind='matrix'
+                backend=choose('矩阵方式',['urma','ubmem'])
+                if backend is None: continue
+                metric=choose('矩阵指标',['bw','latency'])
+                if metric is None: continue
+                a.kind,a.backend,a.metric='matrix',backend,metric
                 a.devices=input('矩阵设备 ID 如 8,9,10 或 auto > ').strip()
                 a.size=input('共同数据量 512B~128KB，回车默认 4KB，全部输入 all > ').strip() or '4KB'
                 return
@@ -140,8 +132,7 @@ def menu(a):
                 stages += [('precision','精度',PREC),('devices','设备 ID',list(map(str,range(a.cards))))]
             elif v in KINDS:
                 choices=['urma'] if v=='p2p' else ['acl','default']
-                if a.developer:
-                    choices.insert(0,'ubmem')
+                choices.append('ubmem')
                 stages += [('backend','方式（acl 测带宽，default 测时延）' if v!='p2p' else 'P2P 方式',choices)]
         elif key=='backend':
             a.metric=a.size='all'; a.devices=None; a.pair='2,3'
@@ -176,15 +167,9 @@ def topologies(a):
 def plan(a):
     jobs=[]
     def match(k,x): return x=='all' or k in x.split(',')
-    dev=getattr(a,'developer',False)
-    if 'ubmem' in a.backend.split(','):
-        environment.require_developer(dev)
     for k,b,m in TESTS:
-        if b=='ubmem' and not dev: continue
         if not (match(k,a.kind) and match(b,a.backend) and match(m,a.metric)): continue
-        if b=='ubmem':
-            environment.require_developer(dev)
-        exe=environment.command(b)
+        exe=environment.command(k,b)
         if k=='p2p': groups=[a.pair]
         elif m=='latency': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else list(dict.fromkeys(re.split('[,;]',a.devices)))
         elif k=='flops': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else a.devices.split(',')
@@ -377,7 +362,6 @@ def report(out,rows,method='mad',source=None):
 
 def parser_for_tests():
     p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 性能验收：accept --help | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
-    p.add_argument('--developer',action='store_true',help='显式启用开发者能力，须提供同目录 ascend-dmi-ub')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
@@ -404,8 +388,8 @@ def parser_for_tests():
 
 def main():
     import insights
-    if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite','accept'):
-        sys.argv.append(sys.argv.pop(1))
+    # Older launchers passed this switch before or after a subcommand.
+    sys.argv[1:]=[arg for arg in sys.argv[1:] if arg!='--developer']
     if sys.argv[1:2]==['report-template']:
         import report_templates
         return report_templates.cli(sys.argv[2:])
@@ -452,11 +436,8 @@ def main():
     if a.kind in ['h2d','d2h'] and a.backend=='all' and a.metric=='all' and a.size!='all':
         p.error('指定大小时请选择 --metric latency，ACL 带宽由工具自动生成档位')
     if not a.kind:
-        if a.developer and environment.developer_issue():
-            print(environment.developer_issue())
-            a.developer=False
         print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
-        print('当前模式：'+('开发者' if a.developer else '标准')+' · [7] 环境诊断 · [8] 切换开发者模式')
+        print('[7] 环境诊断 · P2P URMA 使用 ascend-dmi，其他 DMI 测试使用 ascend-dmi-ub')
         menu(a)
         if a.devices and (',' in a.devices or a.devices in ('auto','all')) and not (a.dry_run or a.yes) and a.kind!='hccl':
             modes='auto 自动配对' if a.kind=='matrix' else 'auto 原生优先 / native 仅原生'

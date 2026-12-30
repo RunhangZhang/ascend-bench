@@ -63,19 +63,16 @@ def existing(root, name):
 
 
 class Platform:
-    def __init__(self,root,allowed,peer=None,developer=False):
+    def __init__(self,root,allowed,peer=None):
         self.root = root.resolve()
         self.allowed = allowed
         self.peer = peer
-        self.developer = developer
         self.doctor_lock = threading.Lock()
         self.lock = threading.RLock()
         self.child = self.folder = self.preview = None
         self.token = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
         self.templates = {p.stem:p.read_text() for p in sorted(batch.TEMPLATES.glob('*.yaml'))}
-        if developer and not environment.developer_issue():
-            self.templates.update({p.stem:p.read_text() for p in sorted((batch.TEMPLATES/'developer').glob('*.yaml'))})
         self.monitor_lock = threading.Lock()
         self.cache = (0, {})
         self.closed = False
@@ -87,7 +84,7 @@ class Platform:
         if not self.doctor_lock.acquire(blocking=False):
             raise ValueError('已有环境诊断正在执行')
         try:
-            opts = argparse.Namespace(target=target,developer=self.developer,mpi_home=None,
+            opts = argparse.Namespace(target=target,mpi_home=None,
                                       hccl_dir=None,skip_ub=data.get('skip_ub') is True,required_ports={})
             checks=list(diagnostics.doctor(opts))
             folder=self.root/('doctor-'+stamp())
@@ -183,7 +180,7 @@ class Platform:
                         if selection=='auto':
                             raise ValueError('网页执行需固定具体卡号，请将 auto 改为设备列表')
                         cardset(selection)
-        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=self.developer),bench)
+        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),bench)
         commands,ids,issues = [],set(),[]
         total = 0
         if cfg.get('profile'):
@@ -229,7 +226,7 @@ class Platform:
         action=data.get('action')
         if not cfg and action!='merge':
             raise ValueError('请先选择测试方案')
-        ctx,todo,note=acceptance.prepare(cfg,acceptance.collect(paths),action,bench,self.developer,
+        ctx,todo,note=acceptance.prepare(cfg,acceptance.collect(paths),action,bench,
                                          data.get('template',''),data.get('overwrite') is True,data.get('pair',''),data.get('library',''))
         if not cfg and data.get('profile'):
             ctx['config']=dict(profile=hardware.load(data['profile']))
@@ -283,7 +280,7 @@ class Platform:
                 extra=['--accept-context',str(folder/'accept-input.json')]
             with (folder/'console.log').open('wb') as log:
                 self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),'run',str(cfg),
-                                               '--yes','--output',str(folder)]+extra+(['--developer'] if self.developer else []),stdout=log,stderr=subprocess.STDOUT,
+                                               '--yes','--output',str(folder)]+extra,stdout=log,stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL,env=env,start_new_session=True)
             self.folder = folder
             return self.status()
@@ -424,12 +421,12 @@ class Handler(BaseHTTPRequestHandler):
             if url=='/api/baselines':
                 with app.lock:
                     if data.get('save') is True:
-                        p=hardware.save_baselines(data,app.developer)
+                        p=hardware.save_baselines(data)
                         return self.respond(dict(names=hardware.names(),profile=p))
                     p=hardware.load(data['name']) if data.get('name') else None
-                    values,kept=hardware.editable(p or {},app.developer)
+                    values,kept=hardware.editable(p or {})
                     return self.respond(dict(profile=p,values=values,preserved=len(kept),
-                                             catalog=hardware.presets(app.developer)))
+                                             catalog=hardware.presets()))
             if url=='/api/profiles':
                 import base64
                 if data.get('file'):
@@ -456,7 +453,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(dict(version=VERSION,profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
                                      descriptions=catalog.HELP,metrics=catalog.METRICS,levels=catalog.LEVELS,
                                      counts=catalog.COUNTS,operations=catalog.OPS,allowed=sorted(app.allowed,key=int),templates=app.templates,
-                                     developer=app.developer,developerIssue=environment.developer_issue() if app.developer else '',
+                                     dmiUB=str(environment.dmi_path(True) or '未发现'),
+                                     toolIssues=[e for name in (environment.STANDARD,environment.UB) if (e:=environment.issue(name))],
                                      cann=str(diagnostics.discover()[0]),dmi=str(environment.dmi_path() or '未发现')))
         elif url=='/api/devices':
             return self.respond(app.monitor())
@@ -499,7 +497,6 @@ def server(app,port):
 
 def cli(argv):
     parser=argparse.ArgumentParser(prog='ascend-bench web')
-    parser.add_argument('--developer',action='store_true',help='启用已准备好的 UBMEM 扩展')
     parser.add_argument('--port',type=int,default=8080)
     parser.add_argument('--results',type=Path,default=Path('results'))
     parser.add_argument('--allow-devices',default='',help='all 授权 0–15，或填写卡号列表如 8,9；默认只读')
@@ -507,11 +504,11 @@ def cli(argv):
     args=parser.parse_args(argv)
     if not 0<=args.port<=65535:
         parser.error('端口无效')
-    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None,args.developer)
+    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None)
     with server(platform,args.port) as httpd:
         print(f'Ascend Bench {VERSION}  http://127.0.0.1:{httpd.server_port}/',flush=True)
         print('访问码',platform.token,flush=True)
-        print('开发者模式：'+(environment.developer_issue() or '已启用') if args.developer else '标准模式',flush=True)
+        print('P2P URMA 使用 ascend-dmi，其他 DMI 测试使用 ascend-dmi-ub',flush=True)
         print('授权卡号',args.allow_devices or '只读预览',flush=True)
         def terminate(*_):
             raise KeyboardInterrupt

@@ -85,7 +85,6 @@ def doctor(a):
     import hccl
     yield 'PASS', '系统', platform.system()+' '+platform.release()+' '+platform.machine()
     yield 'PASS', 'Python', platform.python_version()
-    yield 'INFO', '运行模式', '开发者模式' if getattr(a,'developer',False) else '标准模式'
     cann, mpi, root = discover()
     mpi, root = Path(a.mpi_home or mpi), Path(a.hccl_dir or root)
     yield 'PASS' if cann.is_dir() else 'WARN', 'CANN', str(cann.resolve())
@@ -104,21 +103,19 @@ def doctor(a):
     except (OSError, subprocess.TimeoutExpired) as e:
         yield 'FAIL', 'npu-smi', str(e)
     binaries = []
-    if a.target != 'hccl':
-        path = environment.dmi_path()
-        if path and executable(path):
-            binaries.append(path)
-            yield 'PASS', 'ascend-dmi', str(path)
+    tools=[]
+    if a.target in ('all','p2p'):
+        tools.append(environment.STANDARD)
+    if a.target!='hccl':
+        tools.append(environment.UB)
+    for name in tools:
+        issue=environment.issue(name)
+        if issue:
+            yield 'FAIL', name, issue
         else:
-            yield 'FAIL', 'ascend-dmi', '请核对 Toolbox 或设置 BENCH_DMI_DIR 指向 Ascend-DMI/bin'
-        if getattr(a,'developer',False) and a.target!='flops':
-            issue = environment.developer_issue()
-            if issue:
-                yield 'FAIL', 'ascend-dmi-ub', issue
-            else:
-                ext = environment.dmi_path(True)
-                binaries.append(ext)
-                yield 'PASS', 'ascend-dmi-ub', str(ext)
+            path=environment.dmi_path(name==environment.UB)
+            binaries.append(path)
+            yield 'PASS', name, str(path)
     if a.target in ('all','hccl'):
         if not a.skip_ub:
             yield from ub.inventory([row[1].split()[-1] for row in cards], a.required_ports)
@@ -196,7 +193,6 @@ def cli(argv):
     p.add_argument('--output', type=Path)
     if name == 'doctor':
         p.add_argument('--details',action='store_true')
-        p.add_argument('--developer',action='store_true')
         p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
         p.add_argument('--mpi-home')
         p.add_argument('--hccl-dir')
@@ -243,7 +239,7 @@ def grouped(rows):
         elif label.startswith(('健康','NPU','npu-smi','驱动','固件')):
             key='NPU 设备'
         elif label.startswith('ascend-dmi-ub'):
-            key='开发者环境'
+            key='ASCEND-DMI-UB'
         elif label.startswith('ascend-dmi'):
             key='ASCEND-DMI'
         elif label.startswith(('mpirun','MPI')):
@@ -269,15 +265,15 @@ def grouped(rows):
 def capabilities(groups):
     status={g['name']:g['status'] for g in groups}
     base=['NPU 设备','CANN 环境']
-    dmi=base+['ASCEND-DMI']
+    dmi=base+['ASCEND-DMI-UB']
     def ready(keys):
         if any(status.get(k)=='FAIL' for k in keys):
             return '存在失败项'
         if not all(k in status for k in keys):
             return '未检查完整'
         return '需复核' if any(status[k]!='PASS' for k in keys) else '依赖通过'
-    return {'H2D / D2H':ready(dmi),'P2P URMA':ready(dmi+['URMA 环境']),
-            'UBMEM':ready(dmi+['开发者环境']) if '开发者环境' in status else '未检查或未启用',
+    return {'H2D / D2H':ready(dmi),'P2P URMA':ready(base+['ASCEND-DMI','URMA 环境']),
+            'UBMEM':ready(dmi),'算力':ready(dmi),
             '单机 HCCL':ready(base+['HCCL 打流工具','MPI 环境','UB 链路','URMA 环境']),
             '双机 HCCL':'需另查对端及 SSH'}
 

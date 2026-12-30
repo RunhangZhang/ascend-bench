@@ -88,7 +88,7 @@ class HardwareTests(unittest.TestCase):
         result=ui.suite(dict(yaml=ui.templates['quick'],indices=[1],devices='8',profile=self.p['name']))
         self.assertIn('2200 ns',ui.plan(result['yaml'])['commands'])
         self.assertFalse(ui.plan(result['yaml'])['issues'])
-        self.assertNotIn('ubmem',','.join(ui.templates))
+        self.assertIn('ubmem',ui.templates)
 
     def test_all_split_commands(self):
         import argparse
@@ -96,7 +96,7 @@ class HardwareTests(unittest.TestCase):
             binary=self.path/name
             binary.write_text('#!/bin/sh\nexit 99\n')
             binary.chmod(0o700)
-        options=argparse.Namespace(dry_run=True,devices=None,developer=True)
+        options=argparse.Namespace(dry_run=True,devices=None)
         count=0
         with patch.dict(os.environ,BENCH_DMI_DIR=str(self.path)),patch('subprocess.run',side_effect=AssertionError):
             for file in batch.TEMPLATES.rglob('*.yaml'):
@@ -114,7 +114,7 @@ class HardwareTests(unittest.TestCase):
                 self.assertEqual((args.warmup,args.repeat,row['planned']),(2,5,len(groups)*5))
                 for job in jobs:
                     cmd=job[5]
-                    self.assertEqual(Path(cmd[0]).name,'ascend-dmi-ub' if backend=='ubmem' else 'ascend-dmi')
+                    self.assertEqual(Path(cmd[0]).name,'ascend-dmi' if (kind,backend)==('p2p','urma') else 'ascend-dmi-ub')
                     self.assertEqual(cmd[1:4],['--bw' if metric=='bw' else '-l','-t',kind])
                     self.assertEqual(cmd[-1],'-q')
                     if kind=='p2p':
@@ -134,8 +134,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_editor_match(self):
         items=hardware.presets()
-        self.assertEqual(len(items),11)
-        self.assertEqual(len(hardware.presets(True)),14)
+        self.assertEqual(len(items),16)
         values={key:dict(expected=100,percent=90) for key in items}
         p=hardware.save_baselines(dict(name='样机',cards=16,nodes=1,values=values))
         self.assertEqual(hardware.load('样机'),p)
@@ -150,7 +149,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_editor_preserves_profiles(self):
         custom=dict(type='h2d',size='8KB',unit='ns',expected=300)
-        private=dict(hardware.presets(True)['ubmem_lat']['rule'],expected=333)
+        private=dict(hardware.presets()['ubmem_lat']['rule'],size='8KB',expected=333)
         self.p['rules'].extend([custom,private])
         hardware.store_profile(self.p,replace=False)
         values=dict(fp16=dict(expected=400,percent=95))
@@ -165,7 +164,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_editor_rejects_invalid(self):
         for values in [{},dict(fp16=dict(expected=0)),dict(fp16=dict(expected=1,percent=-5)),
-                       dict(ubmem_lat=dict(expected=10)),dict(bad=dict(expected=1))]:
+                       dict(ubmem_lat=dict(expected=-10)),dict(bad=dict(expected=1))]:
             with self.assertRaises(ValueError):
                 hardware.save_baselines(dict(name='demo',cards=16,nodes=1,values=values))
         self.assertEqual(hardware.names(),[])

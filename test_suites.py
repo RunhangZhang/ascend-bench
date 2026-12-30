@@ -22,7 +22,7 @@ class SuiteTests(unittest.TestCase):
         self.cfg['tests'][1].update(target=90,unit='ns')
 
     def test_roundtrip(self):
-        args=argparse.Namespace(devices=None,dry_run=True,developer=False)
+        args=argparse.Namespace(devices=None,dry_run=True)
         for p in batch.TEMPLATES.glob('*.yaml'):
             cfg=batch.load_config(p)
             clone=suites.read(suites.export(cfg))

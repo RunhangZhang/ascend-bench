@@ -24,7 +24,7 @@ class DispatchTest(unittest.TestCase):
         self.config=dict(name='pair',tests=[dict(type='h2d',devices=[0,1],metric='latency',size='4KB',
                                                  execution='parallel',concurrency=2)])
         self.free=''.join(f'| {i} | Ascend | OK |\nNo running processes found in NPU {i}\n' for i in range(2))
-        for name,script in [('npu-smi',f"printf '{self.free}'"),('ascend-dmi',"""
+        for name,script in [('npu-smi',f"printf '{self.free}'"),('ascend-dmi-ub',"""
 sleep 0.1
 if [ -f "$BENCH_DMI_DIR/fail" ] && [ "$5" = 1 ]; then exit 2; fi
 echo '{"Latency":[{"latency":"125 ns"}]}'
@@ -67,7 +67,7 @@ echo '{"Latency":[{"latency":"125 ns"}]}'
 
     def test_misattributed_latency_invalidates_parallel_group(self):
         # Both subprocesses return card 0 with a successful exit status.
-        tool=self.root/'ascend-dmi'
+        tool=self.root/'ascend-dmi-ub'
         tool.write_text("""#!/bin/sh
 sleep 0.1
 echo '{"Latency":[{"device_id":0,"type":"H2D","latency":"125 ns"}]}'
@@ -108,7 +108,8 @@ echo '{"Latency":[{"device_id":0,"type":"H2D","latency":"125 ns"}]}'
         a=bench.parser_for_tests().parse_args('matrix --devices 0,1,2,3 --size 4KB --metric latency'.split())
         jobs=runner.build_jobs(a,bench.plan)
         groups=dispatch.waves(a,jobs)
-        self.assertEqual(len(groups),6)
+        self.assertEqual(len(groups),12)
+        self.assertEqual({j[1] for j in jobs},{'urma','ubmem'})
         for wave in groups:
             self.assertEqual(len({d for i in wave for d in jobs[i][6]}),4)
 

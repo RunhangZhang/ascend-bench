@@ -61,7 +61,7 @@ class NativeTests(unittest.TestCase):
 
     def test_plan(self):
         for flags in ('h2d --backend acl --metric bw','d2h --metric latency --size 4KB',
-                      'flops --precision fp16','h2d --backend ubmem --developer --metric bw --size 4KB'):
+                      'flops --precision fp16','h2d --backend ubmem --metric bw --size 4KB'):
             a=bench.parser_for_tests().parse_args(flags.split()+['--devices',IDS])
             jobs=bench.plan(a)
             self.assertEqual(len(jobs),1)

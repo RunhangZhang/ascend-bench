@@ -195,11 +195,9 @@ def select(cfg,indices,devices=''):
     return dict(name=cfg.get('name','Ascend Bench'),tests=tests,**({'profile':cfg['profile']} if 'profile' in cfg else {}))
 
 
-def menu(app,developer):
+def menu(app):
     import yaml
     paths=sorted(batch.TEMPLATES.glob('*.yaml'))
-    if developer:
-        paths+=sorted((batch.TEMPLATES/'developer').glob('*.yaml'))
     for i,path in enumerate(paths,1):
         print(i,path.stem,batch.load_config(path)['name'])
     choice=input('预置编号或 YAML/XLSX 文件路径（回车返回）> ').strip()
@@ -233,11 +231,11 @@ def menu(app,developer):
     if out.suffix not in ('.xlsx','.yaml'):
         raise ValueError('请指定 .xlsx 或 .yaml 文件')
     import argparse
-    batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=developer),app)
+    batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),app)
     content=export(cfg) if out.suffix=='.xlsx' else yaml.safe_dump(cfg,allow_unicode=True).encode()
     with out.open('xb') as f:
         f.write(content)
-    flags=['run',str(out)]+(['--developer'] if developer else [])
+    flags=['run',str(out)]
     batch.cli(flags+['--dry-run'],app)
     if input('进入执行确认？输入 y > ')=='y':
         batch.cli(flags,app)
