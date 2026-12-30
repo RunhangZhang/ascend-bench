@@ -31,13 +31,13 @@
 <label>物理卡号<input id="devices" placeholder="点击上方卡片或输入 8,9"></label>
 <label id="metricBox">测试项目<select id="metric"></select></label>
 <label id="sizeBox">数据量<input id="size" value="4KB"></label>
-<label>执行模式<select id="execution"><option value="auto">智能 · 多卡自动并发</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">并发 · 独立命令</option><option value="native">原生 · UBMEM 带宽或 HCCL</option></select></label>
-<label>最大同时命令数<input id="concurrency" type="number" min="1" max="256" placeholder="默认按可用卡组，原生命令不拆分"></label>
+<label>执行模式<select id="execution"><option value="auto">自动 · 原生优先</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">多进程并发</option><option value="native">仅原生 · 不回退</option></select></label>
+<label><span id="capTitle">每组卡数上限</span><input id="concurrency" type="number" min="1" max="256" placeholder="留空使用全部已选卡"></label>
 <label>重复轮数<input id="repeat" type="number" min="1" value="1"></label>
 <label>外部预热次数<input id="warmup" type="number" min="0" value="0"></label>
 <label id="opBox" hidden>算子<select id="op"></select></label>
 <label id="dtypeBox" hidden>数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
-</div><div class="guide"><strong>测试说明</strong><p id="tip"></p></div><button class="light" id="reset">恢复推荐参数</button></div>
+</div><div class="guide"><strong>测试说明</strong><p id="tip"></p><p id="modeTip"></p></div><button class="light" id="reset">恢复推荐参数</button></div>
 <div id="yamlPane" hidden>
 <div class="guide"><label class="check"><input id="reuse" type="checkbox">跟随顶部选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div><label>按类型筛选<select id="family"><option value="">所有方案</option><option>H2D</option><option>D2H</option><option>P2P</option><option>HCCL</option></select></label><label>预置模板<select id="template"></select></label>
 <div class="guide"><label>硬件规格<select id="profile"></select></label><div class="row"><button class="light" id="manage">管理规格库</button><button id="generate">按规格生成</button></div><small id="matched">先确认方案中的卡号和分组。手工验收线优先。</small></div>

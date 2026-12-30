@@ -3,7 +3,6 @@ import argparse
 import csv
 import json
 import re
-import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -175,7 +174,7 @@ def spreadsheet_safe(row):
 
 
 def summary(root, state):
-    head = ['序号','任务','类型','设备','计划','成功','失败','未完成','状态','说明','子报告']
+    head = ['序号','任务','类型','设备','计划','成功','失败','未完成','状态','说明','子报告','实测方式']
     overview = [head]
     stats = [['序号','任务']+spikes.KEYS+spikes.STATS]
     events = [['序号','任务']+spikes.KEYS+spikes.EVENTS]
@@ -188,6 +187,7 @@ def summary(root, state):
         if folder and (folder/'rows.json').is_file():
             data = insights.load(folder)
             ok,bad,_ = insights.counts(data)
+            entry['actual']=data['meta']['实测方式']
             tables,_ = spikes.analyze(data['rows'],'mad')
             details=hccl_report.tables(data['rows'])
             parallel=dispatch.summary(data['rows'],data.get('times'))
@@ -206,7 +206,7 @@ def summary(root, state):
                 link = entry['path']+'/report.html'
                 links.append(f'<a href="{escape(link)}">{entry["id"]} · {escape(entry["name"])}</a>')
         overview.append([entry[k] for k in ('id','name','type','devices','planned')]+
-                        [ok,bad,entry['planned']-ok-bad,entry['status'],entry['reason'],link])
+                        [ok,bad,entry['planned']-ok-bad,entry['status'],entry['reason'],link,entry.get('actual','')])
     if state['tasks'] and all(row['status']=='PASS' for row in state['tasks']):
         state['status']='PASS'
     tables = {'批次汇总':overview,'性能分布':stats,'尖峰明细':events}
@@ -226,7 +226,7 @@ def summary(root, state):
             '<style>body{margin:4%;font:15px system-ui;color:#17314b}a{color:#00786b} .scroll{overflow:auto;max-height:60vh}table{border-collapse:collapse;white-space:nowrap}td,th{padding:9px}th{position:sticky;top:0;background:#17314b;color:white}tr:nth-child(even){background:#edf4fb}.bad{color:#ad3417}</style>',
             f'<h1>{escape(state["name"])} · {escape(state["status"])}</h1>',
             f'<p>Ascend Bench {VERSION} · {len(overview)-1} 项任务 · {len(stats)-1} 组指标 · {len(events)-1} 个尖峰</p>',
-            '<p>按命令计数，预热不计。PASS 表示执行和解析成功。各任务独立统计，默认 MAD，少于 10 条成功样本不判尖峰。</p>',
+            '<p>按计划计数，原生回退整组计一次，预热不计。PASS 表示执行和解析成功。各任务独立统计，默认 MAD，少于 10 条成功样本不判尖峰。</p>',
             ' &nbsp; '.join(links)]
     for title,rows in tables.items():
         body.append('<h2>'+title+'</h2>'+insights.table(rows[0],rows[1:]))
@@ -253,7 +253,7 @@ def execute(args, app):
     if cfg.get('profile'):
         print(hardware.summary(cfg['profile']))
     name, tasks = prepare(cfg, args, app)
-    print(name, '任务数',len(tasks),'正式命令数',sum(t[2]['planned'] for t in tasks))
+    print(name, '任务数',len(tasks),'正式计划数',sum(t[2]['planned'] for t in tasks))
     for a,jobs,row in tasks:
         task=cfg['tests'][row['id']-1]
         print(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
@@ -264,7 +264,7 @@ def execute(args, app):
                 print(line)
         print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat,dispatch.describe(a,jobs))
         for job in jobs if args.dry_run else jobs[:1]:
-            print(shlex.join(job[5]))
+            print(dispatch.preview(a,job))
     if args.dry_run:
         return
     if not args.yes and input('已获得上述全部资源的使用权？输入 y 串行启动 > ')!='y':

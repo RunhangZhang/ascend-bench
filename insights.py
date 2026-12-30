@@ -1,5 +1,6 @@
 """Offline Ascend Bench reports. No device access."""
 from version import VERSION
+import dispatch
 import argparse,csv,json,math,re,sys
 from pathlib import Path
 from statistics import mean
@@ -43,6 +44,7 @@ def load(path,rows=None):
     if v: meta['npu-smi']=v[1]
     times=windows(p)
     meta['执行策略']=args.get('execution','旧版串行 / 原生')
+    meta['实测方式']='、'.join(sorted({dispatch.method(r[2],r[5]) for r in rows if r[11]=='PASS'})) or '无有效结果'
     return dict(name=p.stem,meta=meta,rows=rows,times=times,total=len(plan)*args.get('repeat',1) or None)
 
 def aggregate(data):
@@ -129,7 +131,7 @@ def page(out,data,base=None,limit=5,method='mad'):
 <title>Ascend Bench '''+VERSION+'''</title><style>
 *{box-sizing:border-box}body{margin:auto;max-width:1480px;padding:3%;background:#f1f5f8;color:#17314b;font:14px/1.55 system-ui,sans-serif}header{background:#102f4b;color:white;padding:26px;border-radius:16px}header b{color:#74e1ce;letter-spacing:2px}h1,h3{margin:6px 0}h2{margin:25px 0 8px;font-size:18px}section,.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;margin-top:14px}.cards{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}article,.scroll{background:white;padding:15px;border-radius:12px;border:1px solid #dce5ed;min-width:0}strong{font-size:26px;display:block}svg{width:100%;font-size:11px;fill:#42617b}span{display:inline-block;margin-right:10px;font-size:12px}.scroll{max-height:560px;overflow:auto;padding:0}table{border-collapse:collapse;white-space:nowrap;width:100%;text-align:right;font-variant-numeric:tabular-nums}th,td{padding:8px 11px;border-bottom:1px solid #e5ecf3}th{background:#dce8f2;position:sticky;top:0}td:first-child,th:first-child{text-align:left}.bad{background:#fff1e9;color:#9d3407}.good{color:#006657;background:#ebfaf6}input{padding:9px;width: min(100%,360px);margin-bottom:10px}p{overflow-wrap:anywhere} @media print{.scroll{max-height:none;overflow:visible}input{display:none}article{break-inside:avoid}}</style>''',
        '<header><b>ASCEND BENCH　/　'+VERSION+'</b><h1>'+title+'</h1>'+esc(name)+'</header>']
-    cards=[('通过命令',ok),('失败命令',bad),('待测命令',left),('有效指标',len(groups))]
+    cards=[('通过计划',ok),('失败计划',bad),('待测计划',left),('有效指标',len(groups))]
     keys='类型 方式 指标 设备组 设备或卡对 字节或精度 项目 单位'.split()
     if comparison:
         diff=list(compare(base,data,limit))
@@ -141,7 +143,7 @@ def page(out,data,base=None,limit=5,method='mad'):
     html.append('<div class="cards">'+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in cards)+'</div>')
     html.append('<h2>运行条件</h2>')
     sets=[base,data] if comparison else [data]
-    html.append(table(['批次','主机','CANN 路径','npu-smi','执行策略','预热','轮次','通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'未知') for k in ['主机','CANN 路径','npu-smi','执行策略','预热','轮次']]+list(counts(s)) for s in sets]))
+    html.append(table(['批次','主机','CANN 路径','npu-smi','执行策略','实测方式','预热','轮次','通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'未知') for k in ['主机','CANN 路径','npu-smi','执行策略','实测方式','预热','轮次']]+list(counts(s)) for s in sets]))
     for batch in sets:
         if '通信配置' in batch['meta']:
             html.append('<p>'+esc(batch['name']+' · HCCL 节点 / 网卡 '+batch['meta']['通信配置'])+'</p>')
@@ -171,16 +173,15 @@ def page(out,data,base=None,limit=5,method='mad'):
         import spikes
         section, extra = spikes.render(out,data['rows'],method,table)
         extra.update(collective)
-        import dispatch
         waves=dispatch.summary(data['rows'],data.get('times'))
         if len(waves)>1:
             extra['并发统计']=waves
-            html.append('<h2>并发统计</h2><p>命令共同窗口只反映主机侧命令重叠。带宽与算力之和为估计，时延不求和。CV 为总体标准差除以均值。</p>'+table(waves[0],waves[1:]))
+            html.append('<h2>并发统计</h2><p>原生多卡只调用一条命令，共同窗口留空。多进程共同窗口只反映主机侧命令重叠。带宽与算力之和为估计，时延不求和。CV 为总体标准差除以均值。</p>'+table(waves[0],waves[1:]))
         html.append(section)
-        stats=[[*key,len(v),mean(v),min(v),max(v)] for key,v in groups.items()]
+        stats=[[*key,len(v),mean(v),min(v),max(v),dispatch.method(key[0],key[3])] for key,v in groups.items()]
         power=[r for r in stats if r[0]=='flops']
-        if power: html.append('<h2>逐卡算力</h2>'+table(['设备组','卡号','精度','单位','均值','同精度相对峰值'],[[r[3],r[4],r[5],r[7],r[9],'▰'*round(16*r[9]/max(x[9] for x in power if x[5:8]==r[5:8]))] for r in power]))
-        html.append('<h2>指标明细</h2><input placeholder="筛选设备、精度或指标">'+table(keys+['次数','均值','最小','最大'],stats))
+        if power: html.append('<h2>逐卡算力</h2>'+table(['设备组','卡号','精度','单位','均值','同精度相对峰值'],[[r[3],r[4],r[5],r[7],r[9],'▰'*round(16*r[9]/max(x[9] for x in power if x[5:8]==r[5:8] and x[-1]==r[-1]))] for r in power]))
+        html.append('<h2>指标明细</h2><input placeholder="筛选设备、精度或指标">'+table(keys+['次数','均值','最小','最大','实测方式'],stats))
     for s in sets:
         errors=[[r[0],*r[2:6],r[7],r[12],r[13],'FAIL'] for r in s['rows'] if r[11]!='PASS']
         if errors: html.append('<h2>异常 · '+esc(s['name'])+'</h2>'+table('序号 类型 方式 指标 设备组 规格 原因 日志 状态'.split(),errors))

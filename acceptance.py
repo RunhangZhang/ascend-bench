@@ -48,6 +48,9 @@ def collect(paths):
             values,_=insights.aggregate(dict(rows=rows))
             args=meta.get('args',{})
             records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
+                                execution=args.get('execution'),
+                                attempts=[list(x) for x in sorted({(*r[2:6],'ladder' if r[3:5]==['acl','bw'] else str(r[7]))
+                                                                    for r in rows if dispatch.members(r[5])})],
                                 waves=dispatch.summary(rows,insights.windows(f.parent))[1:],
                                 failed=sum(r[11]!='PASS' for r in rows),
                                 samples=[[list(k),v] for k,v in values.items()]))
@@ -68,7 +71,11 @@ def points(job,scope=None):
     k,b,m,g,z=job[:5]
     def key(d,size,item,unit):
         return (k,b,m,scope or g,d,str(size),item,unit)
-    if k=='hccl':
+    if dispatch.native(job):
+        group=scope or dispatch.group_label('native',job[6])
+        for card in job[6]:
+            yield from points((k,b,m,card,z,[],[card]),group)
+    elif k=='hccl':
         for size in hccl.sizes(z):
             yield key(g,size,'时延','us')
             yield key(g,size,'算法带宽','GB/s')
@@ -138,6 +145,8 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
         galaxy.fill(base64.b64decode(template,validate=True),{})
     data,_=index(records)
     targets={}
+    automatic=set()
+    required=set()
     pending=[]
     if cfg:
         flat=suites.flatten(cfg)
@@ -152,7 +161,24 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
             shortfall=0
             gaps_by_group=defaultdict(int)
             for pos,job in enumerate(jobs):
-                keys=list(points(job,scopes.get(pos)))
+                scope=scopes.get(pos)
+                keys=list(points(job,scope))
+                route=a.execution
+                if dispatch.native(job) and route=='auto':
+                    alt=dispatch.group_label('parallel',job[6])
+                    other=list(points(job,alt))
+                    have_native=any(key in data for key in keys)
+                    have_parallel=any(key in data for key in other)
+                    if action=='merge' and have_native and have_parallel:
+                        keys.extend(other)
+                    elif have_native:
+                        route='native'
+                    elif have_parallel:
+                        scope,keys,route=alt,other,'parallel'
+                    else:
+                        automatic.update(keys)
+                else:
+                    required.update(keys)
                 need=0
                 for key in keys:
                     spec=[a.repeat,item.get('target'),item.get('unit')]
@@ -163,9 +189,8 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
                     need=max(need,a.repeat-len(data.get(key,[])))
                 shortfall=max(shortfall,need)
                 if action=='missing' and scopes and need and a.kind!='matrix':
-                    scope=scopes.get(pos)
-                    devices=scope[9:].replace('+',',') if scope else job[3]
-                    key=(devices,job[:3],job[4])
+                    devices=','.join(dispatch.members(scope)) if scope else job[3]
+                    key=(devices,job[:3],job[4],route)
                     gaps_by_group[key]=max(gaps_by_group[key],need)
                 if action=='missing' and need and not scopes:
                     if job[0]=='hccl':
@@ -180,9 +205,9 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
                 if a.kind=='matrix' or not reusable:
                     pending.append(dict(item,repeat=shortfall))
                 else:
-                    for (devices,(kind,b,m),size),gap in gaps_by_group.items():
+                    for (devices,(kind,b,m),size,route),gap in gaps_by_group.items():
                         t={k:v for k,v in item.items() if k in batch.COMMON|{'name','unit','target'}}
-                        t.update(type=kind,devices=devices,repeat=gap)
+                        t.update(type=kind,devices=devices,repeat=gap,execution=route)
                         if ',' not in devices:
                             t['execution']='serial'
                         if kind=='flops':
@@ -225,7 +250,8 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
     todo=dict(name='性能验收',tests=json.loads(json.dumps(pending))) if pending else None
     if todo and cfg.get('profile'):
         todo['profile']=cfg['profile']
-    context=dict(action=action,records=records,targets=[[list(k),v] for k,v in targets.items()],
+    context=dict(action=action,records=records,automatic=[list(k) for k in sorted(automatic)],
+                 forced=[list(k) for k in sorted(automatic & required)],targets=[[list(k),v] for k,v in targets.items()],
                  config=cfg,rules=rules,library=name,template=template,overwrite=overwrite,pair=pair)
     note=f'历史来源 {len(records)} · 已有 {len(data)} 组 · 计划 {len(targets)} 组 · 缺样 {missing} 组'
     if name:
@@ -236,12 +262,29 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
 def write(context,out,new=None):
     from openpyxl import Workbook
     from openpyxl.styles import Font,PatternFill
-    records=context['records']+(collect([new]) if new else [])
+    fresh=collect([new]) if new else []
+    records=context['records']+fresh
     data,sources=index(records)
     targets={tuple(k):spec for k,spec in context['targets']}
+    # An automatic plan is provisional until the first real command. Only
+    # actual auto attempts can change it; forced native/parallel stay distinct.
+    forced={tuple(k) for k in context.get('forced',[])}
+    attempted={tuple(x) for rec in fresh if rec.get('execution')=='auto'
+               for x in rec.get('attempts',[])}
+    for raw in context.get('automatic',[]):
+        key=tuple(raw)
+        alt=(*key[:3],key[3].replace('native:','parallel:'),*key[4:])
+        size='ladder' if key[1:3]==('acl','bw') else key[5]
+        if (*alt[:4],size) in attempted:
+            spec=targets[key]
+            if alt in targets and targets[alt]!=spec:
+                raise ValueError('回退后的验收线或轮次与多进程计划冲突，请拆分方案')
+            targets[alt]=spec
+            if key not in forced and (*key[:4],size) not in attempted:
+                del targets[key]
     cfg=context['config'] or {}
     profile=cfg.get('profile')
-    table=[HEADER+['样本数','原始均值','验收线','达成率(%)','结论','来源编号','目标来源']]
+    table=[HEADER+['样本数','原始均值','验收线','达成率(%)','结论','来源编号','目标来源','实测方式']]
     gaps=[HEADER+['要求轮次','成功样本','还缺']]
     trace=[['来源编号','主机','目录','有效指标组','失败记录数']]
     for i,r in enumerate(records,1):
@@ -267,10 +310,10 @@ def write(context,out,new=None):
             if limit:
                 rate=100*(limit/avg if key[7] in ('ns','us') else avg/limit)
                 verdict='达标' if rate>=100 else '未达标'
-        table.append([*key,len(values),avg,limit,rate,verdict,','.join(sources[key]),source])
+        table.append([*key,len(values),avg,limit,rate,verdict,','.join(sources[key]),source,dispatch.method(key[0],key[3])])
     tables={'性能验收':table,'缺失项':gaps,'数据来源':trace}
     details=[[i,*row] for i,rec in enumerate(records,1) for row in rec.get('waves',[])
-             if not targets or any((*row[1:5],d,str(row[5]),*row[6:8]) in targets for d in row[4][9:].split('+'))]
+             if not targets or any((*row[1:5],d,str(row[5]),*row[6:8]) in targets for d in dispatch.members(row[4]))]
     if details:
         tables['并发统计']=[['来源编号',*dispatch.summary([])[0]],*details]
     parallel=dispatch.retention(accepted)
@@ -297,7 +340,7 @@ def write(context,out,new=None):
     book=Workbook()
     book.remove(book.active)
     html=['<!doctype html><meta charset="utf-8"><title>性能验收报告</title><style>body{margin:4%;font:15px system-ui;color:#193750}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px}th{background:#17354d;color:white;position:sticky;top:0}tr:nth-child(even){background:#edf5f7}.scroll{overflow:auto;max-height:65vh}</style>',
-          '<h1>性能验收报告</h1><p>'+summary+'</p><p>仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
+          '<h1>性能验收报告</h1><p>'+summary+'</p><p>串行、原生多卡和多进程分别统计。仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
     if profile:
         html.append('<p>'+escape(hardware.summary(profile))+'</p>')
         hardware.sheets(book,profile)

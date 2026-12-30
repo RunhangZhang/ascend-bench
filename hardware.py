@@ -64,8 +64,8 @@ def groups(p):
 def scopes(p,kind,group):
     if kind=='hccl':
         return {group,group.split()[0]}
-    if group.startswith('parallel:'):
-        group=group[9:].replace('+',',')
+    if group.startswith(('parallel:','native:')):
+        group=group.split(':',1)[1].replace('+',',')
     cards=group.split(',')
     mapping=groups(p)
     tags={group,'single' if len(cards)==1 else 'multi'}

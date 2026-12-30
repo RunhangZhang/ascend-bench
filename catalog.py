@@ -5,7 +5,7 @@ HELP={
  'd2h':'NPU HBM → 主机内存，测设备数据回传主机的速度。',
  'p2p':'源 NPU → 目的 NPU，按输入顺序测试一对卡。',
  'matrix':'测试所选 NPU 间所有有向卡对，N 张卡共 N×(N−1) 个方向。',
- 'flops':'用所选精度测单卡算力，浮点为 TFLOPS，INT8 为 TOPS，越高越好。',
+ 'flops':'用所选精度测各卡算力，浮点为 TFLOPS，INT8 为 TOPS，越高越好。',
  'hccl':'测试集合通信。默认 AllReduce 将各卡数据归约并返回每张卡。时延 us 越低越好，算法带宽 GB/s 越高越好。'}
 METRICS={'acl:bw':'ACL 自动阶梯带宽，数据量由 ascend-dmi 决定。GB/s 越高越好。',
          'bw':'测传输带宽，GB/s 越高越好。','latency':'测单次传输时延，ns 越低越好。'}

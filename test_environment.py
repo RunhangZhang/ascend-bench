@@ -73,7 +73,7 @@ class EnvironmentTests(unittest.TestCase):
         self.binary(self.ext)
         a.backend='all'
         jobs=bench.plan(a)
-        self.assertEqual(len(jobs),638)
+        self.assertEqual(len(jobs),211)
         self.assertEqual({j[5][0] for j in jobs if j[1]=='ubmem'},{str(self.ext)})
 
     def test_yaml_and_web_gate(self):

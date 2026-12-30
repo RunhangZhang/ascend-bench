@@ -8,16 +8,17 @@ class Tests(unittest.TestCase):
     def test_matrix(self):
         a=NS(kind='all',backend='all',metric='all',size='all',precision='all',devices=None,pair='2,3',cards=16)
         jobs=bench.plan(a)
-        self.assertEqual(len(jobs),476)
+        self.assertEqual(len(jobs),49)
         self.assertEqual(len([j for j in jobs if j[:3]==('p2p','ubmem','bw')]),0)
         self.assertEqual(len([j for j in jobs if j[:3]==('p2p','urma','bw')]),11)
-        self.assertEqual(len([j for j in jobs if j[:3]==('h2d','acl','bw')]),12)
-        self.assertEqual(len(set(j[3] for j in jobs if j[:3]==('h2d','acl','bw'))),12)
+        self.assertEqual(len([j for j in jobs if j[:3]==('h2d','acl','bw')]),1)
+        self.assertEqual(len(set(j[3] for j in jobs if j[:3]==('h2d','acl','bw'))),1)
         for j in jobs:
-            if j[0] in ['h2d','d2h'] and j[1]=='acl': self.assertNotIn(',',j[3])
+            if j[0] in ['h2d','d2h'] and j[1]=='acl': self.assertEqual(j[3],','.join(j[6]))
+            if '-d' in j[5]: self.assertNotIn('all',j[5])
         for k,b,m,g,z,c,*_ in jobs:
             if k in ['h2d','d2h'] and m=='latency':
-                self.assertNotIn(',',g)
+                self.assertEqual(g,','.join(map(str,range(16))))
                 self.assertNotIn('--ms',c)
     def test_parse(self):
         cases=[

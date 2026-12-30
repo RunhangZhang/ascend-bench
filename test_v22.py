@@ -109,7 +109,7 @@ class HardwareTests(unittest.TestCase):
                 selected=suites.select(cfg,[1],ids)
                 _,plan=batch.prepare(selected,options,bench)
                 args,jobs,row=plan[0]
-                groups={'matrix':['8,9','9,8'],'each':['8','9']}.get(scope,[ids])
+                groups={'matrix':['8,9','9,8']}.get(scope,[ids])
                 self.assertEqual([job[3] for job in jobs],groups)
                 self.assertEqual((args.warmup,args.repeat,row['planned']),(2,5,len(groups)*5))
                 for job in jobs:

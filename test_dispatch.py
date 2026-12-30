@@ -19,7 +19,7 @@ class DispatchTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
         self.args=bench.parser_for_tests().parse_args(
-            'h2d --metric latency --size 4KB --devices 0,1 --yes'.split())
+            'h2d --metric latency --size 4KB --devices 0,1 --execution parallel --yes'.split())
         self.args.output=str(self.root/'out')
         self.config=dict(name='pair',tests=[dict(type='h2d',devices=[0,1],metric='latency',size='4KB',
                                                  execution='parallel',concurrency=2)])
@@ -120,8 +120,9 @@ echo '{"Latency":[{"device_id":0,"type":"H2D","latency":"125 ns"}]}'
         jobs=bench.plan(a)
         self.assertEqual(dispatch.waves(a,jobs),[[0,2],[4,6],[1,3],[5,7]])
         a.execution='native'
-        with self.assertRaises(ValueError):
-            dispatch.waves(a,jobs)
+        self.assertEqual([j[3] for j in bench.plan(a)],['0,1,2,3']*2)
+        a.execution='auto'
+        self.assertEqual([j[3] for j in bench.plan(a)],['0,1','0,1','2,3','2,3'])
 
     def test_aggregate(self):
         rows=[]

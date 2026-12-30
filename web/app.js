@@ -59,9 +59,18 @@ function defaults(){
 }
 function explain(resetSize=false){
  const k=$('kind').value,choice=$('metric').value,metric=choice.split(':')[1];
- const native=$('execution').querySelector('option[value=native]');
- native.disabled=k!=='hccl'&&!(['h2d','d2h'].includes(k)&&choice==='ubmem:bw');
- if(native.disabled&&native.selected)$('execution').value='auto';
+ const mode=$('execution').value,host=['h2d','d2h','flops'].includes(k);
+ const cap=$('concurrency');
+ cap.disabled=['native','serial'].includes(mode)||['hccl','p2p'].includes(k);
+ $('capTitle').textContent=host&&mode==='auto'?'每组卡数上限':'最大同时命令数';
+ cap.placeholder=cap.disabled?'此模式无需设置':k==='matrix'?'每对占用两张卡':'留空使用全部已选卡';
+ $('modeTip').textContent=host?{
+  auto:'多卡先用一条 -d 设备列表命令。仅当工具明确拒绝列表，才复查空闲并改用多进程。报告按实际方式分类。',
+  native:'整个卡组使用一条命令。工具拒绝列表或结果缺卡时记为失败。',
+  parallel:'每卡一个进程，同一批同时发令。进程重叠不代表设备内各档同步。',
+  serial:'每次只测一张卡，可用作并发性能保持率的参考。'
+ }[mode]:k==='matrix'&&mode!=='serial'?'同时运行不共享设备的卡对。':'';
+
  const hide=k==='flops'||choice==='acl:bw';
  $('sizeBox').hidden=hide;
  if(resetSize)$('size').value=hide?'':choice==='urma:bw'?'4MB':'4KB';
@@ -75,7 +84,7 @@ function configure(){
  const k=$('kind').value;
  for(const option of $('execution').options){
   option.disabled=option.value==='parallel'&&['hccl','p2p'].includes(k)||
-   option.value==='native'&&!['hccl','h2d','d2h'].includes(k);
+   option.value==='native'&&!['hccl','h2d','d2h','flops'].includes(k);
  }
  if($('execution').selectedOptions[0].disabled)$('execution').value='auto';
  list('metric',options[k]);$('metric').value=settings.defaults[k][0];
@@ -84,6 +93,7 @@ function configure(){
  explain(true);if(recommended)defaults();
 }
 $('kind').onchange=configure;
+$('execution').onchange=()=>explain();
 $('metric').onchange=()=>explain(true);
 $('op').onchange=()=>explain();
 $('level').onchange=()=>{
@@ -178,7 +188,7 @@ function build(){
  if(!ids.length)throw Error('已授权空闲卡不足，请确认使用权并刷新设备。');
  if(ids.some(x=>!/^\d+$/.test(x))||new Set(ids).size!==ids.length)throw Error('请指定不重复的设备号');
  const test={type,execution:$('execution').value,repeat:Number($('repeat').value),warmup:Number($('warmup').value)};
- if($('concurrency').value)test.concurrency=Number($('concurrency').value);
+ if(!$('concurrency').disabled&&$('concurrency').value)test.concurrency=Number($('concurrency').value);
  if(type==='hccl'){
   test.ranks=ids.length;
   if(ids.length===16&&ids.join(',')!==Array.from({length:16},(_,i)=>i).join(','))throw Error('16 卡模式需要 0–15 全部设备');
@@ -223,7 +233,7 @@ $('preview').onclick=run(async()=>{
  if(unavailable.length&&!p.issues.length)p.issues.push('设备 '+unavailable.join(', ')+' 不空闲或状态未知，请刷新后重试。');
  plannedIds=p.issues.length?[]:p.devices;
  $('commands').textContent=p.commands;
- $('planned').textContent=p.tasks+' 项 · '+p.total+' 条正式命令';
+ $('planned').textContent=p.tasks+' 项 · '+p.total+' 个正式计划';
  $('issues').textContent=p.issues.join('\n');
  ticket=p.ticket;$('confirm').disabled=!!p.issues.length;
 });
@@ -238,7 +248,7 @@ function update(s){
  $('state').textContent=s.state;
  $('task').textContent=s.name||'暂无网页任务';
  $('progress').max=s.total||1;$('progress').value=s.done||0;
- $('progressText').textContent=s.total?s.done+' / '+s.total+' 条已结束':'';
+ $('progressText').textContent=s.total?s.done+' / '+s.total+' 个计划已结束':'';
  $('info').textContent=s.id?'设备 '+s.devices.join(',')+' · '+s.id:'任务依次执行，任务内按所选模式调度多卡。关闭页面不会中止运行。';
  $('log').textContent=s.log||'暂无日志';
  if($('follow').checked)$('log').scrollTop=$('log').scrollHeight;
@@ -620,7 +630,7 @@ $('makeReport').onclick=run(async()=>{
   }
   const plan=result.plan;
   if(plan.devices.some(id=>!available.includes(id))&&!plan.issues.length)plan.issues.push('目标卡未显示为空闲，请刷新测试中心后重试。');
-  $('acceptCommands').textContent=plan.total+' 条正式命令 · 使用设备 '+plan.devices.join(',')+'\n'+plan.commands;
+  $('acceptCommands').textContent=plan.total+' 个正式计划 · 使用设备 '+plan.devices.join(',')+'\n'+plan.commands;
   $('acceptIssues').textContent=plan.issues.join(' / ');
   $('acceptOK').disabled=!!plan.issues.length;
   $('acceptPreview').hidden=false;acceptToken=plan.ticket;

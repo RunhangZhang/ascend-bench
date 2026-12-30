@@ -7,7 +7,6 @@ import math
 import os
 import re
 import secrets
-import shlex
 import signal
 import subprocess
 import sys
@@ -34,7 +33,7 @@ BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
 REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
-DOWNLOADS = {'并发统计.csv','acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+DOWNLOADS = {'并发统计.csv','routes.json','acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
              '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
@@ -204,7 +203,7 @@ class Platform:
                 commands.append(f"验收目标 {item['target']} {item['unit']}")
             elif cfg.get('profile'):
                 commands.extend(hardware.preview(cfg['profile'],dispatch.scoped_jobs(a,jobs)))
-            commands.extend(shlex.join(j[5]) for j in jobs[:50])
+            commands.extend(dispatch.preview(a,j) for j in jobs[:50])
             if len(jobs)>50:
                 commands.append(f'仅展示前 50 种，共 {len(jobs)} 种命令')
         if not ids<=self.allowed:

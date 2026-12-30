@@ -80,6 +80,19 @@ def checkpoint(ids):
         break
 
 
+def wait_idle(a,job,ids,out):
+    deadline=time.monotonic()+a.wait
+    while True:
+        checkpoint(ids)
+        unknown=hccl.check(a,job,idle) if a.kind=='hccl' else set(ids)-idle(snapshot())
+        if not unknown:
+            return
+        if time.monotonic()>=deadline:
+            print('暂停，设备占用、异常或无法确认空闲',unknown,'续测目录',out)
+            sys.exit(2)
+        time.sleep(min(10,max(0,deadline-time.monotonic())))
+
+
 def run(a,plan,parse,report):
     mode=a.kind
     previous=mode in ('resume','retry','status')
@@ -92,6 +105,7 @@ def run(a,plan,parse,report):
         if mode!='status' and saved['host']!=socket.gethostname(): raise ValueError('请在原主机续测')
         developer=getattr(a,'developer',False)
         vars(a).update(saved['args'])
+        a.legacy_schedule='scheduler' not in saved
         if 'execution' not in saved['args']:
             a.execution='serial'
             a.legacy=True
@@ -143,7 +157,7 @@ def run(a,plan,parse,report):
     todo=[i for indices in batches for i in indices]
     def job(i): return jobs[i%len(jobs)]
     def preview(indices):
-        for i in indices: print(i+1,shlex.join(job(i)[5]))
+        for i in indices: print(i+1,dispatch.preview(a,job(i)))
     preview(todo if dry else todo[:3])
     if dry: return
     checkpoint({d for i in todo for d in job(i)[6]})
@@ -164,7 +178,7 @@ def run(a,plan,parse,report):
     if not previous:
         out.mkdir(parents=True,mode=0o700)
         (out/'state').mkdir()
-        save(out/'task.json',dict(host=socket.gethostname(),args=vars(a)))
+        save(out/'task.json',dict(host=socket.gethostname(),args=vars(a),scheduler=2))
         save(out/'plan.json',[vars(a),jobs])
         (out/'environment.txt').write_text(socket.gethostname()+'\n'+check+'\n'+str(os.getenv('ASCEND_HOME_PATH')))
     print('结果目录',out,flush=True)
@@ -173,6 +187,8 @@ def run(a,plan,parse,report):
     except BlockingIOError: raise ValueError('任务已在运行')
     if previous and state!={int(p.stem):json.loads(p.read_text()) for p in (out/'state').glob('*.json')}:
         raise ValueError('任务状态已更新，请重新查询')
+    routes_file=out/'routes.json'
+    routes=json.loads(routes_file.read_text()) if previous and routes_file.exists() else {}
     warmed=set()
     try:
         for indices in batches:
@@ -182,18 +198,14 @@ def run(a,plan,parse,report):
             if parallel:
                 ids={d for j in indices for d in job(j)[6]}
             if any(str(int(x))!=x for x in ids): raise ValueError('设备编号格式错误')
-            prefix=[i+1,i//len(jobs)+1,k,b,m,g]
+            native=dispatch.native(job(i)) and not getattr(a,'legacy_schedule',False)
+            scope=dispatch.group_label('native',ids) if native else g
+            prefix=[i+1,i//len(jobs)+1,k,b,m,scope]
+            route_key='|'.join((k,b,m,g))
+            auto=native and a.execution=='auto'
             index=i%len(jobs)
             for n in range(a.warmup if index not in warmed else 0,-1,-1):
-                deadline=time.monotonic()+a.wait
-                while True:
-                    checkpoint(ids)
-                    unknown=hccl.check(a,job(i),idle) if collective else set(ids)-idle(snapshot())
-                    if not unknown: break
-                    if time.monotonic()>=deadline:
-                        print('暂停，设备占用、异常或无法确认空闲',unknown,'续测目录',out)
-                        return sys.exit(2)
-                    time.sleep(min(10,max(0,deadline-time.monotonic())))
+                wait_idle(a,job(i),ids,out)
                 if parallel:
                     chunk,error,timing=dispatch.execute(a,out,jobs,indices,n,parse)
                     if n and not error:
@@ -205,24 +217,52 @@ def run(a,plan,parse,report):
                         save(out/'state'/f'{j}.json',rows)
                         state[j]=rows
                     break
-                tag=datetime.now().strftime('%H%M%S%f')
-                log=out/f'{i+1:05}-{tag}-warm{n}.log'
-                print(f'[{i+1}/{total}]', '预热' if n else '实测',shlex.join(cmd),flush=True)
+                fallback=auto and routes.get(route_key,{}).get('method')=='parallel'
                 rc=None
-                try:
-                    with log.open('x') as f,log.with_suffix('.err').open('w') as err:
-                        rc=hccl.execute(a,out,cmd,f,err) if collective else subprocess.run(cmd,stdout=f,stderr=err,timeout=a.timeout).returncode
-                    if rc: raise ValueError('退出码 '+str(rc))
-                    text=log.read_text(errors='replace')
-                    result=hccl.parse(job(i),text+'\n'+log.with_suffix('.err').read_text(errors='replace')) if collective else parse(job(i),text)
-                    if n: continue
-                    warmed.add(index)
-                    rows=[prefix+list(row)+['PASS','',log.name] for row in result]
-                    print('PASS',len(rows),result[0])
-                except (ValueError,KeyError,IndexError,TypeError,AttributeError,StopIteration,subprocess.TimeoutExpired,OSError) as e:
-                    msg=('预热失败 ' if n else '')+type(e).__name__+' '+str(e)[:200]
-                    rows=[prefix+[g,z,'',None,'','FAIL',msg,log.name]]
-                    print(msg)
+                if not fallback:
+                    tag=datetime.now().strftime('%H%M%S%f')
+                    log=out/f'{i+1:05}-{tag}-warm{n}.log'
+                    print(f'[{i+1}/{total}]', '预热' if n else '实测',shlex.join(cmd),flush=True)
+                    try:
+                        with log.open('x') as f,log.with_suffix('.err').open('w') as err:
+                            rc=hccl.execute(a,out,cmd,f,err) if collective else subprocess.run(cmd,stdout=f,stderr=err,timeout=a.timeout).returncode
+                        text=log.read_text(errors='replace')
+                        if collective or native:
+                            diagnostic=text+'\n'+log.with_suffix('.err').read_text(errors='replace')
+                        if auto and route_key not in routes and dispatch.unsupported(rc,diagnostic):
+                            children=dispatch.singles(job(i))
+                            routes[route_key]=dict(method='parallel',rejected=log.name,exit_code=rc,
+                                                   commands=[j[5] for j in children])
+                            save(routes_file,routes)
+                            print('原生设备列表不受支持，重新检查空闲后回退到多进程',g,log.name,flush=True)
+                            fallback=True
+                        else:
+                            if rc: raise ValueError('退出码 '+str(rc))
+                            result=hccl.parse(job(i),diagnostic) if collective else parse(job(i),text)
+                            if native and route_key not in routes:
+                                routes[route_key]=dict(method='native',commands=[cmd])
+                                save(routes_file,routes)
+                            if n: continue
+                            warmed.add(index)
+                            rows=[prefix+list(row)+['PASS','',log.name] for row in result]
+                            print('PASS',len(rows),result[0])
+                    except (ValueError,KeyError,IndexError,TypeError,AttributeError,StopIteration,subprocess.TimeoutExpired,OSError) as e:
+                        msg=('预热失败 ' if n else '')+type(e).__name__+' '+str(e)[:200]
+                        rows=[prefix+[g,z,'',None,'','FAIL',msg,log.name]]
+                        print(msg)
+                if fallback:
+                    if rc is not None:
+                        wait_idle(a,job(i),ids,out)
+                    # One logical group and checkpoint, with a separate raw log per device.
+                    children=dispatch.singles(job(i))
+                    chunk,error,timing=dispatch.execute(a,out,children,list(range(len(children))),n,parse,
+                                                        parent=(i+1,i//len(jobs)+1))
+                    if n and not error:
+                        continue
+                    if not error:
+                        warmed.add(index)
+                    save(out/f'wave-{i}.json',timing)
+                    rows=[row for part in chunk.values() for row in part]
                 save(out/'state'/f'{i}.json',rows)
                 state[i]=rows
                 if collective and rc is None: sys.exit(1)

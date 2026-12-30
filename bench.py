@@ -194,6 +194,14 @@ def plan(a):
         else: groups=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
         if b=='ubmem' and k in ('h2d','d2h') and m=='bw' and getattr(a,'execution','auto') in ('serial','parallel') and not getattr(a,'legacy',False):
             groups=list(dict.fromkeys(d for g in groups for d in g.split(',')))
+        if k in ('h2d','d2h','flops') and not getattr(a,'legacy_schedule',False):
+            mode=getattr(a,'execution','auto')
+            if mode in ('auto','native'):
+                if a.devices not in (None,'all'):
+                    groups=a.devices.split(';')
+                elif b!='ubmem':
+                    groups=[','.join(groups)]
+                groups=dispatch.partition(groups,getattr(a,'concurrency',None) if mode=='auto' else None)
         if m=='flops': sizes=PREC if a.precision=='all' else a.precision.split(',')
         elif b=='acl' and m=='bw':
             if a.size!='all': raise ValueError('ACL 阶梯带宽由工具自动生成档位，请用 --size all')
@@ -246,6 +254,32 @@ def check_transfer(kind, label):
 def parse(job,text):
     k,b,m,g,z=job[:5]
     rows=[]
+    multi=k in ('h2d','d2h','flops') and ',' in g
+    if multi and m in ('latency','flops'):
+        # ID-based binding only. Never infer card identity from result ordering.
+        obj=json.loads(text)
+        if isinstance(obj,dict):
+            obj=obj.get('computing_power',obj) if m=='flops' else obj.get('Latency',obj.get('latency',obj))
+        entries=obj if isinstance(obj,list) else [obj]
+        by_device={}
+        for entry in entries:
+            if not isinstance(entry,dict):
+                raise ValueError('原生多卡需要逐卡 JSON 记录')
+            payload=entry.get('computing_power',entry) if m=='flops' else entry
+            if not isinstance(payload,dict):
+                raise ValueError('原生多卡记录格式无效')
+            card=str(entry.get('device_id',payload.get('device_id',''))).strip()
+            if card not in g.split(',') or card in by_device:
+                raise ValueError('原生多卡设备号缺失、越界或重复')
+            if m=='flops' and 'device_id' in payload and str(payload['device_id']).strip()!=card:
+                raise ValueError('算力设备号不一致')
+            if m=='flops' and not any(key.lower()==('tops_int8' if z=='int8' else 'tflops_'+z) for key in payload):
+                raise ValueError('原生多卡缺少指定精度 '+z)
+            single=[entry] if m=='latency' else payload
+            by_device[card]=parse((k,b,m,card,z),json.dumps(single))
+        if set(by_device)!=set(g.split(',')):
+            raise ValueError('原生多卡设备结果不全')
+        return [row for card in g.split(',') for row in by_device[card]]
     if m=='flops':
         want=('tops_int8' if z=='int8' else 'tflops_'+z)
         def fields(o):
@@ -256,7 +290,11 @@ def parse(job,text):
                     yield from fields(val)
             elif isinstance(o,list):
                 for item in o: yield from fields(item)
-        found=list(fields(json.loads(text)))
+        obj=json.loads(text)
+        payload=obj.get('computing_power',obj) if isinstance(obj,dict) else obj
+        if isinstance(payload,dict) and 'device_id' in payload and str(payload['device_id']).strip()!=str(g):
+            raise ValueError('算力设备号不一致')
+        found=list(fields(obj))
         hit=[v for k2,v in found if k2==want] or [v for k2,v in found if 'tflops' in k2 or 'tops' in k2]
         if not hit: raise ValueError('未找到算力字段 '+want)
         rows=[(g,z,'算力',hit[0],'TOPS' if 'tops' in want else 'TFLOPS')]
@@ -297,6 +335,8 @@ def parse(job,text):
         if len({r[:2] for r in rows})!=len(rows):
             raise ValueError('同卡同档带宽记录重复')
         if set(r[0] for r in rows)!=set(g.split(',')): raise ValueError('设备结果不全，检查原始日志或改用单卡')
+        if multi and len({frozenset(r[1] for r in rows if r[0]==card) for card in g.split(',')})!=1:
+            raise ValueError('原生多卡返回档位不一致')
     if not rows or any(not math.isfinite(r[3]) or r[3]<=0 for r in rows): raise ValueError('无有效结果')
     return rows
 
@@ -307,8 +347,8 @@ def report(out,rows,method='mad',source=None):
     groups=defaultdict(list)
     for r in rows:
         if r[11]=='PASS': groups[tuple(r[2:9]+[r[10]])].append(r[9])
-    stats=[list(key)+[len(v),statistics.mean(v),min(v),max(v)] for key,v in groups.items()]
-    tables={'统计':[head[2:9]+['单位','成功次数','平均','最小','最大']]+stats,'明细':[head]+rows}
+    stats=[list(key)+[len(v),statistics.mean(v),min(v),max(v),dispatch.method(key[0],key[3])] for key,v in groups.items()]
+    tables={'统计':[head[2:9]+['单位','成功次数','平均','最小','最大','实测方式']]+stats,'明细':[head]+rows}
     tables.update(extra)
     for name,data in tables.items():
         with (out/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as f:
@@ -343,8 +383,8 @@ def parser_for_tests():
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
     p.add_argument('--pair',default='2,3')
     p.add_argument('--devices')
-    p.add_argument('--execution',choices=dispatch.MODES,default='auto')
-    p.add_argument('--concurrency',type=int,help='最大同时命令数，原生多卡命令不拆分')
+    p.add_argument('--execution',choices=dispatch.MODES,default='auto',help='auto 原生优先，明确拒绝列表才回退；native 仅原生；parallel 多进程；serial 串行')
+    p.add_argument('--concurrency',type=int,help='auto 每组卡数或 parallel 最大进程数，强制 native 保留整组')
     p.add_argument('--cards',type=int,default=16)
     p.add_argument('--repeat',type=int,default=1)
     p.add_argument('--timeout',type=int,default=300)
@@ -418,10 +458,13 @@ def main():
         print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
         print('当前模式：'+('开发者' if a.developer else '标准')+' · [7] 环境诊断 · [8] 切换开发者模式')
         menu(a)
-        if a.devices and ',' in a.devices and not (a.dry_run or a.yes) and a.kind!='hccl':
-            a.execution=input('调度 auto / parallel / serial / native，回车保留 > ').strip() or a.execution
-            cap=input('并发命令上限，回车保留 > ').strip()
-            if cap: a.concurrency=int(cap)
+        if a.devices and (',' in a.devices or a.devices in ('auto','all')) and not (a.dry_run or a.yes) and a.kind!='hccl':
+            modes='auto 自动配对' if a.kind=='matrix' else 'auto 原生优先 / native 仅原生'
+            a.execution=input(f'调度 {modes} / parallel 多进程 / serial 串行，回车保留 > ').strip() or a.execution
+            if a.execution in ('auto','parallel'):
+                unit='每组卡数' if a.execution=='auto' and a.kind!='matrix' else '同时命令数'
+                cap=input(unit+'上限，回车保留 > ').strip()
+                if cap: a.concurrency=int(cap)
     import runner
     runner.run(a,plan,parse,report)
 

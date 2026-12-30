@@ -1,6 +1,7 @@
 """Patch numeric result cells in supported Galaxy PR workbooks without reserializing WPS XML."""
 from collections import defaultdict
 from statistics import mean
+from functools import lru_cache
 import io
 import posixpath
 import re
@@ -80,9 +81,28 @@ def mapped(title,table,values):
     # Key: type, backend, metric, device group, device, bytes/precision, item, unit.
     import bench
     header=table.get(1,{})
+    @lru_cache(maxsize=None)
+    def sources(k,b,m,g,z,item,unit):
+        suffix='+'.join(sorted(g.split(','),key=int))
+        # Never combine different sources in a single template cell.
+        scopes=['native:'+suffix,'parallel:'+suffix]
+        if b=='ubmem':
+            scopes.append(g)  # V2.5.1 and older grouped output
+        return [s for s in scopes if any((k,b,m,s,d,z,item,unit) in values for d in g.split(','))]
+
+    def lookup(k,b,m,g,d,z,item,unit):
+        if ',' in g:
+            # Partial results from different modes must not form a complete group.
+            hits=sources(k,b,m,g,z,item,unit)
+            if len(hits)>1:
+                return '多种并发方式，未写入'
+            if not hits:
+                return None
+            g=hits[0]
+        return values.get((k,b,m,g,d,z,item,unit))
+
     def bandwidth(k,b,g,d,z):
-        scope='parallel:'+g.replace(',','+') if b=='acl' and ',' in g else g
-        return values.get((k,b,'bw',scope,d,z,'带宽','GB/s'))
+        return lookup(k,b,'bw',g,d,z,'带宽','GB/s')
     k='h2d' if 'H2D' in title.upper() else 'd2h' if 'D2H' in title.upper() else None
     if k and ('UBMEM' in title.upper() or '阶梯' in title):
         b='ubmem' if 'UBMEM' in title.upper() else 'acl'
@@ -116,9 +136,13 @@ def mapped(title,table,values):
             precision=get(n,'A').lower()
             if precision not in bench.PREC:
                 continue
-            samples=[values.get(('flops','compute','flops','parallel:'+'+'.join(map(str,range(16))),str(i),precision,'算力',
-                                 'TOPS' if precision=='int8' else 'TFLOPS')) for i in range(16)]
-            if all(samples):
+            g=','.join(map(str,range(16)))
+            samples=[lookup('flops','compute','flops',g,str(i),precision,'算力',
+                            'TOPS' if precision=='int8' else 'TFLOPS') for i in range(16)]
+            if any(isinstance(v,str) for v in samples):
+                yield n,'E','多种并发方式，未写入'
+                yield n,'F','多种并发方式，未写入'
+            elif all(samples):
                 yield n,'E',sum(samples)
                 yield n,'F',mean(samples)
     for head,k,b in [(16,'h2d','ubmem'),(28,'d2h','ubmem'),(41,'h2d','acl'),(52,'d2h','acl')]:
@@ -132,7 +156,9 @@ def mapped(title,table,values):
                 z=size(get(head,col))
                 if z:
                     samples=[bandwidth(k,b,g,d,z) for d in g.split(',')]
-                    if all(samples):
+                    if any(isinstance(v,str) for v in samples):
+                        yield n,col,'多种并发方式，未写入'
+                    elif all(samples):
                         yield n,col,mean(samples)
     pairs=defaultdict(list)
     for (kind,b,m,g,d,z,item,u),v in values.items():

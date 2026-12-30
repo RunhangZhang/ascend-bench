@@ -1,4 +1,4 @@
-name: D2H · ACL · 带宽 · 逐卡
+name: D2H · ACL · 带宽 · 多卡 · 原生优先
 settings: {repeat: 5, warmup: 2}
 tests:
   - {type: d2h, devices: [0, 1], backend: acl, metric: bw}

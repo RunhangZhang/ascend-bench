@@ -9,7 +9,7 @@ from version import VERSION
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-files = """ascend-bench bench.py dispatch.py test_dispatch.py acceptance.py galaxy.py report_templates.py test_report_templates.py test_acceptance.py catalog.py hardware.py test_v22.py suites.py test_suites.py environment.py test_environment.py webapp.py test_webapp.py web/index.html web/app.css web/app.js hccl_report.py test_hccl19.py batch.py test_batch.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
+files = """ascend-bench bench.py dispatch.py test_dispatch.py test_native.py acceptance.py galaxy.py report_templates.py test_report_templates.py test_acceptance.py catalog.py hardware.py test_v22.py suites.py test_suites.py environment.py test_environment.py webapp.py test_webapp.py web/index.html web/app.css web/app.js hccl_report.py test_hccl19.py batch.py test_batch.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
 test_hccl.py test_insights.py test_offline.py test_runner.py
 README.md docs/suite-preview.png docs/acceptance.png docs/report-templates.png docs/parallel.png docs/editor.png docs/picker.png docs/new.png docs/hardware.png requirements.txt topology.example.json package.sh""".split()
 files += sorted(str(p) for p in Path("templates").rglob("*.yaml"))
