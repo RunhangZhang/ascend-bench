@@ -10,6 +10,7 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 
+import hccl_report
 import insights
 import runner
 import spikes
@@ -23,7 +24,7 @@ FIELDS = {
     'flops': {'devices', 'precision'},
     'p2p': {'pair', 'backend', 'metric', 'size'},
     'matrix': {'devices', 'backend', 'metric', 'size'},
-    'hccl': {'op', 'mode', 'hosts', 'nic', 'ranks', 'size'},
+    'hccl': {'devices', 'dtype', 'iters', 'warmup_iters', 'op', 'mode', 'hosts', 'nic', 'ranks', 'size'},
 }
 
 
@@ -66,8 +67,8 @@ def label(text):
 
 
 def option(key, value):
-    if key in COMMON or key=='ranks':
-        lower = 0 if key in ('warmup','wait') else 1
+    if key in COMMON or key in ('ranks','iters','warmup_iters'):
+        lower = 0 if key in ('warmup','wait','warmup_iters') else 1
         if type(value) is not int or not lower <= value <= (256 if key=='cards' else 100000):
             raise ValueError('数值越界或不是整数 '+key)
         return value
@@ -104,6 +105,10 @@ def prepare(config, args, app):
                 if args.devices is not None:
                     raise ValueError('--devices 不能覆盖 p2p 或 hccl，请编辑配置')
                 opts.pop('devices',None)
+                if kind=='hccl' and 'devices' in item:
+                    if item['devices']=='auto':
+                        raise ValueError('HCCL 请指定物理卡号')
+                    opts['devices']=item['devices']
             else:
                 if args.devices is not None:
                     opts['devices'] = args.devices
@@ -158,6 +163,7 @@ def summary(root, state):
     stats = [['序号','任务']+spikes.KEYS+spikes.STATS]
     events = [['序号','任务']+spikes.KEYS+spikes.EVENTS]
     links = []
+    collective = {}
     for entry in state['tasks']:
         folder = root/entry['path'] if entry['path'] else None
         ok = bad = 0
@@ -166,6 +172,9 @@ def summary(root, state):
             data = insights.load(folder)
             ok,bad,_ = insights.counts(data)
             tables,_ = spikes.analyze(data['rows'],'mad')
+            for name, values in hccl_report.tables(data['rows']).items():
+                target = collective.setdefault(name,[['序号','任务']+values[0]])
+                target.extend([[entry['id'],entry['name'],*r] for r in values[1:]])
             for tab,key in [(stats,'性能分布'),(events,'尖峰明细')]:
                 tab.extend([[entry['id'],entry['name'],*r] for r in tables[key][1:]])
             if ok+bad==entry['planned'] and entry['status'] in ('暂停','FAIL') and entry['reason'] in ('设备暂不可用','手动中断','请检查子任务日志'):
@@ -180,6 +189,7 @@ def summary(root, state):
     if state['tasks'] and all(row['status']=='PASS' for row in state['tasks']):
         state['status']='PASS'
     tables = {'批次汇总':overview,'性能分布':stats,'尖峰明细':events}
+    tables.update(collective)
     for title, rows in tables.items():
         with (root/(title+'.csv')).open('w',encoding='utf-8-sig',newline='') as stream:
             csv.writer(stream).writerows(map(spreadsheet_safe,rows))

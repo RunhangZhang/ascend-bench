@@ -76,7 +76,7 @@ def run(a,plan,parse,report):
             raise ValueError('拓扑文件须为卡对到分类名称的 JSON 对象')
         if a.profile:
             a.warmup,a.repeat={'quick':(0,1),'standard':(2,5),'stable':(5,30)}[a.profile]
-        if a.kind=='hccl' and (a.devices or a.pair!='2,3'): raise ValueError('HCCL 必须使用完整节点')
+        if a.kind=='hccl' and (a.devices=='auto' or a.pair!='2,3'): raise ValueError('HCCL 不自动选卡，请指定物理卡号')
         if a.pair=='auto' or a.devices=='auto':
             if dry: raise ValueError('离线预览请明确指定卡号，auto 需要读取实时卡状态')
             available=idle(snapshot())

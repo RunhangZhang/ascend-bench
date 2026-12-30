@@ -153,8 +153,12 @@ def page(out,data,base=None,limit=5,method='mad'):
     else:
         html.append('<h2>传输性能</h2><p>横轴按数据量档位等距排列，悬停查看数值。每图独立纵轴，曲线代表成功轮次均值。</p><section>'+''.join(charts(groups))+'</section>')
         if (out/'matrix.html').exists(): html.append('<p><a href="matrix.html">查看有向 P2P 热力图 ↗</a></p>')
+        import hccl_report
+        section, collective = hccl_report.render(out,data['rows'],table)
+        html.append(section)
         import spikes
         section, extra = spikes.render(out,data['rows'],method,table)
+        extra.update(collective)
         html.append(section)
         stats=[[*key,len(v),mean(v),min(v),max(v)] for key,v in groups.items()]
         power=[r for r in stats if r[0]=='flops']

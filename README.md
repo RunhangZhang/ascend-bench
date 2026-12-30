@@ -1,8 +1,8 @@
-# Ascend Bench V1.8
+# Ascend Bench V1.9
 
 用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V1.8 六套模板已通过命令预览，单卡快检和自定义批次实测 7 条命令均通过，多卡模板未在本次打流。V1.7 在单张空闲 NPU 上完成 4KB H2D 时延 20 轮和 D2H UBMEM 带宽 12 轮验证，另用合成数据核对统计边界。V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
+**验证范围**　V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
 
 ## 获取源码
 
@@ -26,7 +26,53 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V1.8 YAML 批量验收
+## V1.9 HCCL 小卡组与模式对比
+
+单机可选择 2、4、8 或 16 卡，双机为 32 卡。2、4、8 卡要求明确列出本机物理卡号，数量与 ranks 一致，在 0–15 中升序选择，不可重复。16 卡和 32 卡沿用整机模式，省略 devices。HCCL 不使用自动选卡。
+
+### 双卡快速验证
+
+以下命令只预览。先核对设备分配、网卡和 CANN 的可见设备映射，确认后去掉 --dry-run。设备号为示例，不能直接视为空闲卡。
+
+```bash
+./ascend-bench hccl --ranks 2 --devices 8,9 --mode aiv --op all_reduce \
+  --dtype fp32 --size 4KB --iters 10 --warmup-iters 3 --dry-run
+
+./ascend-bench hccl --ranks 2 --devices 8,9 --mode aiv,ccu --op all_reduce \
+  --dtype fp32 --size 4KB:8KB --iters 10 --warmup-iters 3 --repeat 3 --dry-run
+
+./ascend-bench hccl --ranks 4 --devices 8,9,10,11 --mode aiv \
+  --dtype fp16,bf16 --op all_reduce --size 4KB --dry-run
+```
+
+也可复制 [双卡模板](templates/hccl_pair.yaml)，把任务内的 devices 改为已分配的卡号，然后预览。
+
+```bash
+cp templates/hccl_pair.yaml pair.yaml
+./ascend-bench run pair.yaml --dry-run
+```
+
+- 小卡组以 ASCEND_RT_VISIBLE_DEVICES 和 MPICH Hydra 的 -genv 设置相同的可见设备列表，hostfile 槽位、MPI 进程数及 hccl_test 的 -p 使用同一卡数。若上层已有设备限制，所选卡必须在其中。存在 HCCL_TEST_USE_DEVS 时拒绝启动，避免物理卡号与逻辑卡号重复映射。不要解除调度器的设备限制。异构环境、容器或不同工具版本首次上机前需另行确认映射。
+- --dtype 支持 fp32（默认）、fp16、bf16（传给底层的是 bfp16），可以逗号多选或使用 all。算子与硬件的实际类型支持以本地工具为准。
+- --warmup-iters 和 --iters 分别控制单次 hccl_test 内部预热和正式迭代，对应 -w 和 -n。范围分别为 0–100000 和 1–100000。省略时保留底层默认值。显式设置时会检查输出头中的 warmup_iters is 和 iters is，输出缺失或数值不符会判失败。--warmup 和 --repeat 则控制整条命令的外部预热和重复次数。
+- 示例第二条会启动 6 次独立命令，各包含两档数据量。模式对比使用每次命令输出的平均时延，不能推断单次迭代的长尾。
+
+### 如何读报告
+
+在子任务与批次的 HTML、CSV 和可选 Excel 中查看「HCCL性能」与「AIV与CCU对比」。同一任务中按算子、规模、卡组、数据类型、显式迭代配置和字节数分别对比。旧批次可通过 `./ascend-bench analyze 结果目录` 离线生成。
+
+- AIV 相对 CCU 时延降低百分比为 (CCU 均值 − AIV 均值) ÷ CCU 均值 × 100%。正数表示 AIV 更快，负数表示 CCU 更快。
+- 两种模式须在同一子任务中运行。出现失败、缺测、轮次不匹配或少于 3 轮时不给出优选建议。配对完整且相差至少 3% 时标出平均时延较低的请求模式。3% 为筛查阈值，未做显著性检验。实际执行引擎需查底层日志。
+- BusBW 是归一化估算值，不能用作物理端口实测值。按 [NCCL Tests 的通信量模型](https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md) 将日志中的 AlgBW 乘以下表系数。N 为总进程数，要求底层测试的字节数定义与对应模型一致。
+
+| 算子 | BusBW / AlgBW |
+| --- | --- |
+| AllReduce | 2 × (N−1) / N |
+| AllGather、ReduceScatter、AllToAll | (N−1) / N |
+| Broadcast、Reduce | 1 |
+| Scatter 及变长算子 | 留空 |
+
+## YAML 批量验收
 
 ### 从单卡快检开始
 
@@ -50,10 +96,11 @@ CARD=8
 | [hardware.yaml](templates/hardware.yaml) | 卡 0、1 | H2D、D2H、URMA P2P、FP16 和 BF16 算力 |
 | [p2p_matrix.yaml](templates/p2p_matrix.yaml) | 卡 0、1 | 双向 URMA 时延、UBMEM 带宽矩阵 |
 | [stability.yaml](templates/stability.yaml) | 卡 0 | H2D 时延和 D2H 带宽，各预热 2 次、实测 30 次 |
+| [hccl_pair.yaml](templates/hccl_pair.yaml) | 卡 8、9 | 双卡 AIV 与 CCU 对比，使用前修改卡号 |
 | [hccl_16p.yaml](templates/hccl_16p.yaml) | 单机全部 16 卡 | AIV 和 CCU 的 4KB AllReduce |
 | [hccl_32p.yaml](templates/hccl_32p.yaml) | 双机全部 32 卡 | 同上。先替换文档地址并核对通信网卡，保留示例地址只能预览 |
 
-硬件验收模板中的 devices 和 pair 需要分别修改。HCCL 模板须满足下文的 MPI、SSH 和整机空闲条件。模板的 PASS 表示命令和数据校验通过，性能是否达标仍需结合基线与验收要求判断。
+硬件验收模板中的 devices 和 pair 需要分别修改。HCCL 模板须满足下文的 MPI、SSH 和相应卡组空闲条件。模板的 PASS 表示命令和数据校验通过，性能是否达标仍需结合基线与验收要求判断。
 
 ### 自定义一批测试
 
@@ -86,8 +133,8 @@ tests:
 
 - 顶层支持 name、settings 和 tests，tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
 - settings 可设 devices、cards、repeat、warmup、timeout、wait。任务内同名项覆盖全局参数。cards 是设备编号范围上限，默认 16。仅适用于 devices 的任务可以用命令行 --devices 覆盖所有选卡设置。批次含 p2p 或 hccl 时不能使用该覆盖选项。
-- h2d 和 d2h 支持 devices、backend、metric、size，flops 使用 devices、precision。p2p 需明确 pair，matrix 需至少两个设备，二者均支持 backend、metric、size。hccl 支持 ranks、hosts、nic、mode、op、size。HCCL 大小用单档或范围，例如 "1KB:1GB"。各字段选项和单项命令一致。
-- 批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者使用完整节点。
+- h2d 和 d2h 支持 devices、backend、metric、size，flops 使用 devices、precision。p2p 需明确 pair，matrix 需至少两个设备，二者均支持 backend、metric、size。hccl 支持 ranks、devices、hosts、nic、mode、op、size、dtype、iters、warmup_iters。HCCL 大小用单档或范围，例如 "1KB:1GB"。各字段选项和单项命令一致。
+- 批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者在 2/4/8 卡时要求任务内指定 devices，16/32 卡使用完整节点。
 
 ### 综合报告与异常处理
 
@@ -246,14 +293,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v1.8.zip*
+ls dist/Ascend-Bench-v1.9.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.8.zip.sha256
-unzip Ascend-Bench-v1.8.zip
+sha256sum -c Ascend-Bench-v1.9.zip.sha256
+unzip Ascend-Bench-v1.9.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
@@ -261,9 +308,9 @@ chmod +x ascend-bench
 
 包内含源码、启动器、测试、打包脚本和依赖清单。Python 环境、驱动、CANN、Toolbox、MPI 及测试结果需单独准备。离线安装 YAML 和 Excel 依赖时，在与目标 Python 和平台一致的联网环境运行 `python3 -m pip download -r requirements.txt -d wheels`，复制 wheels 目录后运行 `python3 -m pip install --no-index --find-links wheels -r requirements.txt`。
 
-## HCCL 快速开始
+## HCCL 整机与双机测试
 
-运行 `./ascend-bench --dry-run`，选择 6 → 规模 → 节点和网卡 → 模式 → 算子 → 数据量。顶层全测不包含 HCCL。示例中的 192.0.2.1 和 192.0.2.2 为文档地址，实测时替换为本机和对端的 IPv4，并核对通信网卡。
+运行 `./ascend-bench --dry-run`，选择 6 → 规模和卡组 → 数据类型及内部迭代 → 节点和网卡 → 模式 → 算子 → 数据量。顶层全测不包含 HCCL。示例中的 192.0.2.1 和 192.0.2.2 为文档地址，实测时替换为本机和对端的 IPv4，并核对通信网卡。
 
 ```bash
 ./ascend-bench hccl --ranks 16 --mode ccu --op all_reduce --size 4KB --dry-run
@@ -276,8 +323,8 @@ chmod +x ascend-bench
 - 默认 --mpi-home /usr/local/mpich，--hccl-dir /usr/local/Ascend/ascend-toolkit/latest/tools/hccl_test，后者应包含 bin/all_reduce_test 等。可配置 BENCH_MPI_HOME、BENCH_HCCL_DIR、BENCH_HOSTS、BENCH_NIC。
 - 单机默认 127.0.0.1 和 enp23s0u2u4c2，双机默认网卡前缀 enp。按实际环境修改 --nic 和 --hosts。每节点 16 个进程，结果目录单独生成 hostfile。
 - --mode 支持 default、aiv、ccu_sched（别名 ccu）、aicpu_ts。记录的是 -a 请求模式，实际执行引擎需另行核实。现场未启用 ccu_ms。
-- --op 支持 all_reduce、reduce_scatter、reduce_scatterv、reduce、all_gather、all_gatherv、alltoall、alltoallv、alltoallvc、broadcast、scatter。模式和算子均可逗号多选或填 all，全部组合每种规模 44 项。
-- FP32，--size 可填单档或范围，默认 all 从 1KB 到 1GB 翻倍，共 21 档。按算子、规模、模式和数据量核对时延及算法带宽，基线对比请保持节点、网卡与软件环境一致。
+- --op 支持 all_reduce、reduce_scatter、reduce_scatterv、reduce、all_gather、all_gatherv、alltoall、alltoallv、alltoallvc、broadcast、scatter。模式和算子均可逗号多选或填 all，每种规模、每种数据类型的全部组合共 44 项。
+- 默认 FP32，--size 可填单档或范围，默认 all 从 1KB 到 1GB 翻倍，共 21 档。按算子、规模、模式和数据量核对时延及算法带宽，基线对比请保持节点、网卡与软件环境一致。
 - 遇到错误日志、校验失败或缺档时查看原始日志，即使 mpirun 返回 0 也可能失败。历史 32 卡 AIV 的 all_reduce 和 broadcast 曾出现 retcode 19。下面的报告和续测命令同样适用。
 
 ## 报告与基线对比

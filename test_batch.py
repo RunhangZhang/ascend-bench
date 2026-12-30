@@ -26,7 +26,7 @@ class BatchTests(unittest.TestCase):
 
     def test_templates(self):
         files = sorted(batch.TEMPLATES.glob('*.yaml'))
-        self.assertEqual(len(files),6)
+        self.assertEqual(len(files),7)
         with patch('subprocess.run',side_effect=AssertionError):
             for self.cfg in files:
                 self.run_suite('--dry-run')

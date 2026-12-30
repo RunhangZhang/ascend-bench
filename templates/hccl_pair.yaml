@@ -1,0 +1,12 @@
+name: 双卡 AllReduce 模式对比
+settings: {repeat: 3}
+tests:
+  - type: hccl
+    ranks: 2
+    devices: [8, 9]  # 改成已分配的空闲物理卡号
+    mode: [aiv, ccu]
+    op: all_reduce
+    dtype: fp32
+    iters: 10
+    warmup_iters: 3
+    size: 4KB:8KB
