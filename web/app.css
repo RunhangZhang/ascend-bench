@@ -35,3 +35,15 @@ textarea{min-height:220px;resize:vertical}pre{background:#10263e;color:#c3eee7;p
 @media(max-width:850px){header{padding:14px 4% 0}nav{order:3;width:100%;gap:0;justify-content:space-between}nav button{padding:10px 4px}.split{grid-template-columns:1fr}main{padding:15px}.panel{padding:16px}#cards{grid-template-columns:repeat(auto-fit,minmax(93px,1fr))}.grid{gap:10px}.grid label{min-width:0}}
 @media(min-width:1120px){#cards{grid-template-columns:repeat(8,1fr)}}
 @media(min-width:630px) and (max-width:1119px){#cards{grid-template-columns:repeat(4,1fr)}}
+#mode{color:var(--accent);font-size:13px;font-weight:600}
+#paths{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f6f8;padding:12px;border-radius:7px}
+#doctor .line,.heading .line{flex-wrap:wrap}
+#doctorState{font-weight:600}
+.envRow{display:grid;grid-template-columns:72px minmax(90px,1fr) 3fr;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font-size:14px}
+.envRow span:first-child{font-weight:bold}.resultPASS{color:#006d65}.resultFAIL{color:#ac2519}.resultWARN{color:#945116}.resultINFO{color:#667688}
+@media(max-width:630px){nav{overflow:auto}nav button{white-space:nowrap}.envRow{grid-template-columns:60px 1fr}.envRow span:last-child{grid-column:1/-1}}
+#suiteRows>div{display:grid;grid-template-columns:minmax(0,1fr) 95px 92px;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid #dae5ea}
+#suiteRows label{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere;margin:0}
+#suiteRows input[type=checkbox]{width:auto;flex:none}
+#suiteRows input,#suiteRows select{min-width:0;padding:7px}
+@media(max-width:600px){#suiteRows>div{grid-template-columns:1fr 1fr}#suiteRows label{grid-column:span 2}}

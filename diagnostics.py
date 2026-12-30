@@ -12,17 +12,14 @@ from pathlib import Path
 
 from version import VERSION
 import ub
+import environment
 
 def executable(path):
     return path.is_file() and os.access(path, os.X_OK)
 
 def discover():
     env = os.environ
-    roots = [Path(env[k]) for k in ('ASCEND_HOME_PATH', 'ASCEND_TOOLKIT_HOME',
-                                    'ASCEND_HOME') if env.get(k)]
-    roots += [Path('/usr/local/Ascend') / sub for sub in
-              ('ascend-toolkit/latest', 'cann/latest', 'latest')]
-    roots = list(dict.fromkeys(roots))
+    roots = environment.cann_roots()
     cann = next((p for p in roots if p.is_dir()), roots[0])
     dirs = [p / 'tools/hccl_test' for p in roots]
     hccl = next((p for p in dirs if executable(p / 'bin/all_reduce_test')), dirs[0])
@@ -88,6 +85,7 @@ def doctor(a):
     import hccl
     yield 'PASS', '系统', platform.system()+' '+platform.release()+' '+platform.machine()
     yield 'PASS', 'Python', platform.python_version()
+    yield 'INFO', '运行模式', '开发者模式' if getattr(a,'developer',False) else '标准模式'
     cann, mpi, root = discover()
     mpi, root = Path(a.mpi_home or mpi), Path(a.hccl_dir or root)
     yield 'PASS' if cann.is_dir() else 'WARN', 'CANN', str(cann.resolve())
@@ -123,14 +121,20 @@ def doctor(a):
         yield 'FAIL', 'npu-smi', str(e)
     binaries = []
     if a.target != 'hccl':
-        tools = ['ascend-dmi']
-        if a.target != 'flops':
-            tools.append('ascend-dmi-ub')
-        for name in tools:
-            path = shutil.which(name)
-            if path:
-                binaries.append(Path(path))
-            yield 'PASS' if path else 'FAIL', name, path or '检查 Toolbox 环境和 PATH'
+        path = environment.dmi_path()
+        if path and executable(path):
+            binaries.append(path)
+            yield 'PASS', 'ascend-dmi', str(path)
+        else:
+            yield 'FAIL', 'ascend-dmi', '请核对 Toolbox 或设置 BENCH_DMI_DIR 指向 Ascend-DMI/bin'
+        if getattr(a,'developer',False) and a.target!='flops':
+            issue = environment.developer_issue()
+            if issue:
+                yield 'FAIL', 'ascend-dmi-ub', issue
+            else:
+                ext = environment.dmi_path(True)
+                binaries.append(ext)
+                yield 'PASS', 'ascend-dmi-ub', str(ext)
     if a.target in ('all','hccl'):
         if not a.skip_ub:
             yield from ub.inventory([row[1].split()[-1] for row in cards], a.required_ports)
@@ -207,6 +211,7 @@ def cli(argv):
     p = argparse.ArgumentParser(prog='ascend-bench '+name)
     p.add_argument('--output', type=Path)
     if name == 'doctor':
+        p.add_argument('--developer',action='store_true')
         p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
         p.add_argument('--mpi-home')
         p.add_argument('--hccl-dir')

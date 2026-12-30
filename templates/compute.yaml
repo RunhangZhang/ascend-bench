@@ -1,0 +1,7 @@
+name: 单卡算力专项
+settings: {devices: [0], repeat: 3}
+tests:
+  - {type: flops, precision: fp16}
+  - {type: flops, precision: bf16}
+  - {type: flops, precision: fp32}
+  - {type: flops, precision: int8}

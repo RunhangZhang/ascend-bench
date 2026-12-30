@@ -88,7 +88,12 @@ def run(a,plan,parse,report):
         out=Path(a.directory)
         saved=json.loads((out/'task.json').read_text())
         if mode!='status' and saved['host']!=socket.gethostname(): raise ValueError('请在原主机续测')
+        developer=getattr(a,'developer',False)
         vars(a).update(saved['args'])
+        if getattr(a,'developer',False) and not developer and mode!='status':
+            raise ValueError('续测开发者任务需重新显式指定 --developer')
+        if mode!='status':
+            a.developer=developer and bool(saved['args'].get('developer',False))
         for path in (out/'state').glob('*.json'):
             state[int(path.stem)]=json.loads(path.read_text())
     else:

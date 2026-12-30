@@ -1,8 +1,10 @@
-# Ascend Bench V2.0
+# Ascend Bench V2.1
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V2.0 在 Linux 测试机通过 HTTP 验证单卡 H2D 两批共 6 轮、暂停与继续、授权卡组限制、历史报告及基线对比，7 套 YAML 模板完成命令预览。浏览器交互使用模拟设备验证。V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
+**V2.1 验证范围**　Linux 实机 73 项自动化测试通过。Shell 和 Web HTTP 接口在一张卡上分别执行 4KB H2D、D2H 时延各一次，验证 Excel 导入、达标与未达标两种判定、报告下载及授权卡组限制。浏览器交互用模拟设备验证。本轮只验证功能，未建立性能基线。
+
+**历史验证范围**　V2.0.1 已用临时安装目录和模拟设备验证两种模式及浏览器诊断，未在真实 NPU 上复测。V2.0 在 Linux 测试机通过 HTTP 验证单卡 H2D 两批共 6 轮、暂停与继续、授权卡组限制、历史报告及基线对比，7 套 YAML 模板完成命令预览。浏览器交互使用模拟设备验证。V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
 
 ## 获取源码
 
@@ -15,7 +17,7 @@ cd ascend-bench
 
 ## 开始使用
 
-在 Linux 解压后进入 ascend-bench 目录。需要 Bash、Python 3.9+、npu-smi，以及所选测试需要的 ascend-dmi 或 ascend-dmi-ub。安装下列依赖可使用 YAML 和 Excel。
+在 Linux 解压后进入 ascend-bench 目录。需要 Bash、Python 3.9+、npu-smi，以及所选测试需要的标准 ascend-dmi 或 HCCL 工具。安装下列依赖可使用 YAML 和 Excel。
 
 ```bash
 chmod +x ascend-bench
@@ -24,13 +26,59 @@ python3 -m pip install -r requirements.txt
 ./ascend-bench
 ```
 
-启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
+启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V2.0 Web 测试平台
+## 环境准备
+
+### 标准模式
+
+默认只需要与测试项目匹配的标准软件。普通全测、矩阵和七套标准模板均不调用 ascend-dmi-ub。H2D / D2H 带宽使用 ACL 自动阶梯，时延使用标准 ascend-dmi。P2P 和矩阵使用 URMA。HCCL 的 UB 链路查询与 UBMEM 性能测试是独立功能，标准模式仍可检查链路。
+
+| 组件 | 默认查找方式 | 多版本环境指定方法 |
+| --- | --- | --- |
+| CANN | 加载 /usr/local/Ascend/cann/set_env.sh，识别已加载环境、cann 以及旧版 ascend-toolkit/latest 布局 | BENCH_CANN_HOME 指向 CANN 根目录，CANN_ENV 可单独指定脚本 |
+| Toolbox | 加载 /usr/local/Ascend/toolbox/set_env.sh | BENCH_TOOLBOX_HOME 指向 Toolbox 根目录，TOOLBOX_ENV 可单独指定脚本 |
+| Ascend-DMI | 先检查 PATH，再检查 Toolbox 下的 latest/Ascend-DMI/bin、Ascend-DMI/bin 和唯一的版本目录，兼容 ASCEND-DMI 大写目录 | BENCH_DMI_DIR 直接指向含 ascend-dmi 的 bin 目录 |
+| HCCL | 从 CANN 的 tools/hccl_test 查找 | BENCH_HCCL_DIR 或 --hccl-dir |
+
+通常无需设置路径。若存在多个版本且未选中有效默认版本，请在当前终端显式指定路径，避免不同版本混用。例如：
+
+```bash
+export BENCH_CANN_HOME=/usr/local/Ascend/cann
+export BENCH_DMI_DIR=/usr/local/Ascend/toolbox/latest/Ascend-DMI/bin
+./ascend-bench doctor --target h2d
+```
+
+### 开发者模式与 UBMEM
+
+在准备开发者环境时，由环境维护者提供与平台、架构和 Toolbox 匹配的独立可执行文件 **ascend-dmi-ub**，放到实际使用的 **ascend-dmi 同一个 bin 目录**。不要改名、覆盖或复制标准工具来代替扩展。安装包不附带厂商二进制，不会自动写入系统目录。仅在其他 PATH 目录放置扩展不能启用此功能。路径和可执行性检查不能代替版本兼容性验证。
+
+```text
+Ascend-DMI/bin/
+├── ascend-dmi
+└── ascend-dmi-ub
+```
+
+```bash
+# 环境准备时先核对实际路径和依赖
+./ascend-bench doctor --developer --target h2d
+# 预览，不启动打流
+./ascend-bench h2d --developer --backend ubmem --metric bw --devices 0 --size 4KB --dry-run
+./ascend-bench templates --developer
+./ascend-bench run templates/developer/ubmem.yaml --developer --devices 0 --dry-run
+# 在服务端开启开发者能力，设备仍需单独授权
+./ascend-bench web --developer --allow-devices 0
+```
+
+- 默认隐藏 UBMEM。显式选择 ubmem 的旧 YAML 仍保留原意，需通过 run --developer 使用。YAML 和网页请求均不能自行开启开发者模式。续跑开发者任务时同样需要重新指定 --developer。
+- 交互菜单选 **7 环境诊断**，可按 all、h2d、d2h、p2p、flops、hccl 诊断。执行后返回主菜单。选 **8 开发者模式** 会先检查文件，再确认启用，仅本次会话生效。再次选 8 恢复标准模式。
+- Web 顶部导航或设备概览旁点击 **环境诊断**，选择范围并点击「开始诊断」。可以跳过链路查询、只看失败和警告、打开 HTML 或下载 JSON。报告保存在 --results 目录下的 doctor-时间戳 目录。此入口不启动打流，未授权卡号也可以诊断。启动 Web 时指定 --developer 但缺少扩展，页面会提示准备步骤，UBMEM 选项保持隐藏。
+
+## Web 测试平台
 
 Web、Shell 菜单和 YAML 使用同一套测试计划、选卡检查和统计逻辑。Web 服务使用 Python 标准库，前端资源随包提供，无需 Node.js、前端构建或外网。提交测试需要 PyYAML，Excel 导出需要 openpyxl。
 
-![Web 测试中心，使用模拟设备演示](https://raw.githubusercontent.com/RunhangZhang/ascend-bench/v2.0/docs/web-preview.png)
+
 
 ### 1. 在测试机启动
 
@@ -65,7 +113,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@server
 
 ### 3. 执行、监控和复核
 
-1. 在「测试中心」查看健康、占用和授权状态。点击可用卡片，配置 H2D、D2H、P2P、矩阵、算力或单机 HCCL。也可以切换至「YAML 模板」，导入、编辑或下载配置。网页执行需明确指定卡号，auto 仍可用于原有 Shell 和命令行 YAML 工作流。
+1. 在「测试中心」查看健康、占用和授权状态。点击可用卡片，配置 H2D、D2H、P2P、矩阵、算力或单机 HCCL。也可以切换至「方案与验收」，导入、编辑或下载配置。网页执行需明确指定卡号，auto 仍可用于原有 Shell 和命令行 YAML 工作流。
 2. 点击「预览执行计划」，核对实际卡号、数据量、命令和重复次数。每项最多展示前 50 种命令。确认已获使用权后点击「开始测试」。预览 5 分钟有效，新预览会替换旧票据，配置变更需重新预览。授权列表不会预约或锁定卡。启动前和每条命令前都会再次检查设备，设备状态异常或不明时不发起该次打流。
 3. 在「任务与日志」查看本次服务最近一次网页任务的进度及最后约 32 KiB 的控制台日志。进度按结束的正式命令计数。每个服务同时只运行一个网页任务。暂停、继续和停止只控制本服务发起的任务，暂停与停止在命令间生效，不强制中断正在执行的底层程序。关闭浏览器不会停止任务。停止后保留已完成的数据，不会自动补跑剩余项。
 4. 在「历史报告」按日期或路径筛选，打开综合报告和单项报告，下载 Excel、CSV。已有 Shell 测试放在同一结果根目录也可浏览。网页任务的目录为 `results/web-时间戳/`，含 suite.yaml、web.json、console.log 和各批次子目录。复制报告时保留完整目录。
@@ -118,6 +166,45 @@ cp templates/hccl_pair.yaml pair.yaml
 | Broadcast、Reduce | 1 |
 | Scatter 及变长算子 | 留空 |
 
+## 测试方案与表格验收
+
+方案以 YAML 或标准 Excel 文件保存，适合把同一批任务带到其他机器复跑。先确认调度系统分配的卡组，核对物理拓扑，确认没有其他任务或即将启动的作业。设备快照只反映采样时刻，工具不提供独占预约。多人排队时请先获得使用时段。
+
+### Shell 操作
+
+运行 `./ascend-bench` 选择 **9 测试方案与表格验收**，或运行 `./ascend-bench suite`。选择预置编号或输入已有文件路径，输入任务序号和设备组，可逐项填写目标值与单位。另存为新文件后预览命令，确认后执行。复用已有方案时也可直接用命令行。
+
+```bash
+# 示例卡号需替换为实际分配的空闲卡
+CARD=8
+./ascend-bench suite templates/quick.yaml --devices "$CARD" --save demo.xlsx
+# 在测试方案工作表填好目标值和单位并保存
+./ascend-bench run demo.xlsx --dry-run
+./ascend-bench run demo.xlsx --output results
+
+# 从专项方案选第 3、4 项，只保留时延测试
+./ascend-bench suite templates/transfer.yaml --select 3,4 --devices "$CARD" --save latency.yaml
+```
+
+`suite --devices` 会替换所选任务的设备组，P2P 按源卡、目的卡顺序填两张卡。整机 HCCL 不可替换，混合拓扑请分别编辑各行。方案另存不会覆盖已有文件。开发者任务在导出、预览与执行时均需加 `--developer`。
+
+### Web 操作
+
+1. 启动 `./ascend-bench web --allow-devices 8`，按下文方式登录。进入「测试中心 → 方案与验收」。
+2. 选择模板或导入 YAML，点击「选择任务与验收线」。也可以直接导入由本工具生成的 Excel。
+3. 勾选任务，按需填写目标值、单位和设备组。点击「应用到方案」，检查下方配置。可导出 Excel 或保存 YAML 供后续复用。
+4. 点击「预览执行计划」，核对命令、卡号和验收目标，确认使用权后启动。在「历史报告」打开批次报告并下载 batch.xlsx。
+
+![模拟设备上的 Web 方案编辑界面](docs/suite-preview.png)
+
+### 表格填写与结果判读
+
+- 使用工具导出的「测试方案」表，保留表头，每行一个任务，最多 256 项。设备、数据量等多值用英文逗号分隔。只填常量，不接受公式。Excel 输入上限 350000 字节。历史自由排版工作簿需要先映射到标准模板。
+- I、J 列分别是目标值和单位，可同时留空。YAML 在任务中写 `target: 500` 和 `unit: ns`。普通时延用 ns，HCCL 时延用 us，带宽用 GB/s，算力用 TFLOPS 或 TOPS。混合单位的任务只评估所选单位。不同档位有不同目标时请拆行。
+- 每组取正式样本原始均值。时延达成率为目标值除以实测值，带宽和算力为实测值除以目标值，均换算为百分比。取达成率最低的一组，达到 100% 即达标。预热不计入，尖峰分析不会改变验收结果。
+- 执行 PASS 和验收达标分开统计。缺少有效指标、未完成、未设目标均不会判为达标。进程退出码表示执行状态，自动化验收请读取 batch.json 中的 acceptance。
+- 批次目录下的 batch.xlsx 在「测试方案」X–AB 列回填实际设备、执行状态、最差组均值、达成率和结论，并附验收汇总与明细。重新导入时忽略旧结果。原文件不变，不复制自定义样式、其他工作表或公式。设备覆盖参数只影响实际设备，复跑前仍需核对原配置。
+
 ## YAML 批量验收
 
 ### 从单卡快检开始
@@ -138,10 +225,13 @@ CARD=8
 
 | 配置 | 默认范围 | 用途 |
 | --- | --- | --- |
+| [transfer.yaml](templates/transfer.yaml) | 卡 0 | H2D、D2H 阶梯带宽及三档时延 |
+| [bandwidth.yaml](templates/bandwidth.yaml) | 卡 0、1 | 双向主机传输及 URMA 卡间带宽矩阵 |
+| [compute.yaml](templates/compute.yaml) | 卡 0 | FP16、BF16、FP32、INT8 算力 |
 | [quick.yaml](templates/quick.yaml) | 卡 0 | 4KB H2D、D2H 时延各一次 |
 | [hardware.yaml](templates/hardware.yaml) | 卡 0、1 | H2D、D2H、URMA P2P、FP16 和 BF16 算力 |
-| [p2p_matrix.yaml](templates/p2p_matrix.yaml) | 卡 0、1 | 双向 URMA 时延、UBMEM 带宽矩阵 |
-| [stability.yaml](templates/stability.yaml) | 卡 0 | H2D 时延和 D2H 带宽，各预热 2 次、实测 30 次 |
+| [p2p_matrix.yaml](templates/p2p_matrix.yaml) | 卡 0、1 | 双向 URMA 时延和带宽矩阵 |
+| [stability.yaml](templates/stability.yaml) | 卡 0 | H2D 和 D2H 时延，各预热 2 次、实测 30 次 |
 | [hccl_pair.yaml](templates/hccl_pair.yaml) | 卡 8、9 | 双卡 AIV 与 CCU 对比，使用前修改卡号 |
 | [hccl_16p.yaml](templates/hccl_16p.yaml) | 单机全部 16 卡 | AIV 和 CCU 的 4KB AllReduce |
 | [hccl_32p.yaml](templates/hccl_32p.yaml) | 双机全部 32 卡 | 同上。先替换文档地址并核对通信网卡，保留示例地址只能预览 |
@@ -166,9 +256,8 @@ tests:
     size: [4KB, 8KB]
   - name: 设备到主机带宽
     type: d2h
-    backend: ubmem
+    backend: acl
     metric: bw
-    size: 4KB
     repeat: 1
 ```
 
@@ -189,7 +278,7 @@ tests:
 | 文件 | 用途 |
 | --- | --- |
 | report.html | 批次总览、任务状态、性能分布、尖峰明细及子报告链接 |
-| batch.xlsx | 批次汇总、性能分布、尖峰明细三个工作表 |
+| batch.xlsx | 测试方案、验收汇总、验收明细、批次汇总、性能分布、尖峰明细等 |
 | 批次汇总.csv、性能分布.csv、尖峰明细.csv | 可单独导入表格工具，各任务分别统计 |
 | config.json、batch.json | 原 YAML 内容快照、实际设备、计划数量、状态和子目录 |
 | 001-h2d/时间戳 等 | 子任务的参数、原始日志、rows.json、单项报告和续测状态 |
@@ -213,7 +302,7 @@ tests:
 ```bash
 CARD=8
 ./ascend-bench h2d --devices "$CARD" --metric latency --size 4KB --warmup 2 --repeat 20
-./ascend-bench d2h --devices "$CARD" --backend ubmem --metric bw --size 4KB --warmup 1 --repeat 12
+./ascend-bench d2h --devices "$CARD" --backend acl --metric bw --warmup 1 --repeat 12
 ```
 
 ### 离线比较两种规则
@@ -252,13 +341,13 @@ RUN=results/实际批次
 ./ascend-bench doctor --target h2d
 ./ascend-bench doctor --target hccl --output reports/preflight
 ./ascend-bench doctor --target hccl --mpi-home /usr/local/mpich \
-  --hccl-dir /usr/local/Ascend/ascend-toolkit/latest/tools/hccl_test
+  --hccl-dir /usr/local/Ascend/cann/tools/hccl_test
 ```
 
 | 检查范围 | 内容 |
 | --- | --- |
 | 全部目标 | 系统、Python、CANN 目录、可识别的 CANN/驱动/固件版本、npu-smi 健康和占用、libascendcl |
-| p2p、h2d、d2h | ascend-dmi 和 ascend-dmi-ub，覆盖目标下所有后端 |
+| p2p、h2d、d2h | 标准 ascend-dmi，开发者模式额外检查 ascend-dmi-ub |
 | flops | ascend-dmi |
 | hccl | mpirun、Hydra 提示、11 个算子程序、libhccl |
 | p2p、hccl | 额外检查 liburma |
@@ -339,14 +428,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.0.zip*
+ls dist/Ascend-Bench-v2.1.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.0.zip.sha256
-unzip Ascend-Bench-v2.0.zip
+sha256sum -c Ascend-Bench-v2.1.zip.sha256
+unzip Ascend-Bench-v2.1.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
@@ -366,7 +455,7 @@ chmod +x ascend-bench
 预览只生成计划。确认资源已获分配、每机 0–15 卡均空闲后，去掉 --dry-run 执行。只在第一台启动。每次执行前检查卡状态，双机还检查节点身份和测试二进制摘要。检查无法锁定资源，排队环境仍须协调占用。
 
 - 现场为 950PR、CANN 9.3.T5、MPICH Hydra 4.1.3。各节点需同路径同版本的 CANN、hccl_test、MPI，加载 CANN 环境，确保 npu-smi、ip 可用。双机需提前验证 SSH 免密及主机指纹。MPI 使用 -envall，请在可信节点、无敏感凭据的环境运行。
-- 默认 --mpi-home /usr/local/mpich，--hccl-dir /usr/local/Ascend/ascend-toolkit/latest/tools/hccl_test，后者应包含 bin/all_reduce_test 等。可配置 BENCH_MPI_HOME、BENCH_HCCL_DIR、BENCH_HOSTS、BENCH_NIC。
+- 默认 --mpi-home /usr/local/mpich，--hccl-dir /usr/local/Ascend/cann/tools/hccl_test，后者应包含 bin/all_reduce_test 等。可配置 BENCH_MPI_HOME、BENCH_HCCL_DIR、BENCH_HOSTS、BENCH_NIC。
 - 单机默认 127.0.0.1 和 enp23s0u2u4c2，双机默认网卡前缀 enp。按实际环境修改 --nic 和 --hosts。每节点 16 个进程，结果目录单独生成 hostfile。
 - --mode 支持 default、aiv、ccu_sched（别名 ccu）、aicpu_ts。记录的是 -a 请求模式，实际执行引擎需另行核实。现场未启用 ccu_ms。
 - --op 支持 all_reduce、reduce_scatter、reduce_scatterv、reduce、all_gather、all_gatherv、alltoall、alltoallv、alltoallvc、broadcast、scatter。模式和算子均可逗号多选或填 all，每种规模、每种数据类型的全部组合共 44 项。
@@ -420,7 +509,7 @@ python3 -m unittest
 
 ## P2P 方向矩阵
 
-菜单 5 或 matrix。N 张卡生成 N×(N−1) 个有向卡对，每对默认覆盖 4 种测试。第一次建议 --size 4KB。完成后查看 matrix.csv 和离线 matrix.html。只希望测一个项目可加 --backend urma --metric bw。矩阵只包括本机所选卡。
+菜单 5 或 matrix。N 张卡生成 N×(N−1) 个有向卡对，每对标准模式覆盖 2 种测试，开发者模式覆盖 4 种。第一次建议 --size 4KB。完成后查看 matrix.csv 和离线 matrix.html。只希望测一个项目可加 --backend urma --metric bw。矩阵只包括本机所选卡。
 
 物理拓扑采用人工配置。复制 topology.example.json，按实际连接资料修改每个有向卡对的分类，再添加 --topology 文件路径。未提供分类时只展示数值。相同分类至少 3 条有效有向链路才标注，默认与同类中位数比较，带宽降低或时延升高超过 10% 标橙，可用 --threshold 修改百分数。此规则用于筛查，不代表硬件故障诊断。
 
@@ -428,10 +517,10 @@ python3 -m unittest
 
 选项编号从 1 开始；设备 ID 从 0 开始。A 立即选择当前分支所有下级默认项，B 返回，Q 退出。C 输入实际卡号、卡对或大小。精度、时延设备和数据量可按菜单编号多选 1,3 或 1-4。运行前用 p 展开命令，y 确认启动。
 
-- P2P → ubmem / urma → bw / latency → 卡对 → 数据量。默认只用 2→3，C 可输入 0,8。带宽一次返回单向和双向值。全测不枚举全部卡对。ubmem 带宽档位 512B~128KB（9 档），urma 带宽 1KB~32MB（11 档），时延 512B~128KB（9 档）。
-- H2D / D2H → ubmem（带宽）、acl（自动阶梯带宽）、default（独立时延）。时延逐卡执行，不传 --ms，512 B 到 128 KB 共 9 档，按 ns 输出。带宽单位 GB/s。ACL 不指定 -s，由设备生成档位，且只逐卡执行（多卡/设备组自动展开为单卡）。
+- P2P → urma / ubmem（开发者） → bw / latency → 卡对 → 数据量。默认只用 2→3，C 可输入 0,8。带宽一次返回单向和双向值。全测不枚举全部卡对。ubmem 带宽档位 512B~128KB（9 档），urma 带宽 1KB~32MB（11 档），时延 512B~128KB（9 档）。
+- H2D / D2H → ubmem（开发者带宽）、acl（自动阶梯带宽）、default（独立时延）。时延逐卡执行，不传 --ms，512 B 到 128 KB 共 9 档，按 ns 输出。带宽单位 GB/s。ACL 不指定 -s，由设备生成档位，且只逐卡执行（多卡/设备组自动展开为单卡）。
 - flops → 精度 → 卡号。支持 FP16、BF16、FP32、HF32、INT8、HIF8、MXFP4、FP8、MXFP8。按返回字段区分 TFLOPS 和 TOPS。
-- 主菜单 A 在默认 16 卡配置下执行 638 条命令，每轮包括 P2P 38 条、H2D 和 D2H 各 228 条、算力 144 条。预设带宽组复用历史 8 组设备编号，不代表新机器实际物理拓扑。
+- 主菜单 A 在默认 16 卡配置下标准模式执行 476 条命令，每轮包括 P2P 20 条、H2D 和 D2H 各 156 条、算力 144 条。开发者模式额外加入 162 条 UBMEM 命令，共 638 条。预设带宽组复用历史 8 组设备编号，不代表新机器实际物理拓扑。
 
 ## 首次上机建议
 
@@ -441,9 +530,9 @@ python3 -m unittest
 ./ascend-bench h2d --metric latency --devices 0 --size 4KB --dry-run
 ./ascend-bench h2d --metric latency --devices 0 --size 4KB
 ./ascend-bench d2h --metric latency --devices 0 --size 4KB
-./ascend-bench p2p --backend ubmem --metric bw --pair 2,3 --size all
+./ascend-bench p2p --developer --backend ubmem --metric bw --pair 2,3 --size all
 ./ascend-bench p2p --backend urma --metric latency --size 512B,4KB --repeat 3
-./ascend-bench h2d --backend ubmem --devices '0,1;0,2' --size 512B
+./ascend-bench h2d --developer --backend ubmem --devices '0,1;0,2' --size 512B
 ./ascend-bench d2h --backend acl --devices 0,1
 ./ascend-bench flops --precision fp16,bf16 --devices 0,1
 ./ascend-bench all --dry-run

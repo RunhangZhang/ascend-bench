@@ -1,0 +1,7 @@
+name: 主机与设备双向带宽及时延
+settings: {devices: [0], repeat: 3, warmup: 1}
+tests:
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}
+  - {type: h2d, metric: latency, size: [512B, 4KB, 128KB]}
+  - {type: d2h, metric: latency, size: [512B, 4KB, 128KB]}

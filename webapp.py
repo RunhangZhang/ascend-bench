@@ -22,6 +22,7 @@ from urllib.parse import unquote, urlsplit
 import batch
 import bench
 import diagnostics
+import environment
 import insights
 import runner
 from version import VERSION
@@ -30,8 +31,8 @@ BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
 REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
-DOWNLOADS = {'batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
-             '批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
+DOWNLOADS = {'doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+             '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
 
@@ -58,18 +59,39 @@ def existing(root, name):
 
 
 class Platform:
-    def __init__(self,root,allowed,peer=None):
+    def __init__(self,root,allowed,peer=None,developer=False):
         self.root = root.resolve()
         self.allowed = allowed
         self.peer = peer
+        self.developer = developer
+        self.doctor_lock = threading.Lock()
         self.lock = threading.RLock()
         self.child = self.folder = self.preview = None
         self.token = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
         self.templates = {p.stem:p.read_text() for p in sorted(batch.TEMPLATES.glob('*.yaml'))}
+        if developer and not environment.developer_issue():
+            self.templates.update({p.stem:p.read_text() for p in sorted((batch.TEMPLATES/'developer').glob('*.yaml'))})
         self.monitor_lock = threading.Lock()
         self.cache = (0, {})
         self.closed = False
+
+    def doctor(self,data):
+        target = data.get('target','all')
+        if target not in ('all','p2p','h2d','d2h','flops','hccl'):
+            raise ValueError('未知诊断目标')
+        if not self.doctor_lock.acquire(blocking=False):
+            raise ValueError('已有环境诊断正在执行')
+        try:
+            opts = argparse.Namespace(target=target,developer=self.developer,mpi_home=None,
+                                      hccl_dir=None,skip_ub=data.get('skip_ub') is True,required_ports={})
+            checks=list(diagnostics.doctor(opts))
+            folder=self.root/('doctor-'+stamp())
+            folder.mkdir(mode=0o700,parents=True)
+            diagnostics.export(folder,'doctor',checks)
+            return dict(checks=checks,path=folder.name+'/doctor.html')
+        finally:
+            self.doctor_lock.release()
 
     def monitor(self):
         with self.monitor_lock:
@@ -87,6 +109,33 @@ class Platform:
             data = dict(cards=cards,error=error,updated=datetime.now().strftime('%H:%M:%S'))
             self.cache = (time.monotonic(),data)
             return data
+
+    def suite(self,data):
+        import base64
+        import suites
+        import yaml
+        if 'file' in data:
+            cfg=suites.read(base64.b64decode(data['file'],validate=True))
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'suite.yaml'
+                path.write_text(data['yaml'])
+                cfg=batch.load_config(path)
+        if not isinstance(cfg,dict) or not isinstance(cfg.get('tests'),list):
+            raise ValueError('需要测试方案')
+        if 'indices' in data:
+            cfg=suites.select(cfg,data['indices'],data.get('devices',''))
+            for item,limit in zip(cfg['tests'],data.get('limits',[])):
+                item.pop('target',None)
+                item.pop('unit',None)
+                if limit:
+                    item.update(target=limit[0],unit=limit[1])
+        text=yaml.safe_dump(cfg,allow_unicode=True,sort_keys=False)
+        plan=self.plan(text)
+        response=dict(yaml=text,rows=suites.flatten(cfg),name=plan['name'])
+        if data.get('export'):
+            response['file']=base64.b64encode(suites.export(dict(cfg,name=plan['name']))).decode()
+        return response
 
     def plan(self, text):
         if not isinstance(text,str) or not text.strip() or len(text.encode())>262144:
@@ -107,7 +156,7 @@ class Platform:
                         if selection=='auto':
                             raise ValueError('网页执行需固定具体卡号，请将 auto 改为设备列表')
                         cardset(selection)
-        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),bench)
+        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=self.developer),bench)
         commands,ids,issues = [],set(),[]
         total = 0
         for a,jobs,row in tasks:
@@ -117,7 +166,10 @@ class Platform:
             for job in jobs:
                 ids.update(job[6])
             total += row['planned']
-            commands.append(f"{row['name']} · 预热 {a.warmup} · 重复 {a.repeat}")
+            item=cfg['tests'][row['id']-1]
+            if 'target' in item:
+                commands.append(f"验收目标 {item['target']} {item['unit']}")
+            commands.append(f" {row['name']} · 预热 {a.warmup} · 重复 {a.repeat}")
             commands.extend(shlex.join(j[5]) for j in jobs[:50])
             if len(jobs)>50:
                 commands.append(f'仅展示前 50 种，共 {len(jobs)} 种命令')
@@ -156,7 +208,7 @@ class Platform:
                        ASCEND_BENCH_SCOPE=','.join(plan['devices']))
             with (folder/'console.log').open('wb') as log:
                 self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),'run',str(cfg),
-                                               '--yes','--output',str(folder)],stdout=log,stderr=subprocess.STDOUT,
+                                               '--yes','--output',str(folder)]+(['--developer'] if self.developer else []),stdout=log,stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL,env=env,start_new_session=True)
             self.folder = folder
             return self.status()
@@ -285,6 +337,10 @@ class Handler(BaseHTTPRequestHandler):
         if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
             return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
         if post:
+            if url=='/api/suite':
+                return self.respond(app.suite(data))
+            if url=='/api/doctor':
+                return self.respond(app.doctor(data))
             if url=='/api/preview':
                 return self.respond(app.prepare(data.get('yaml')))
             if url=='/api/start':
@@ -294,7 +350,9 @@ class Handler(BaseHTTPRequestHandler):
             if url=='/api/control' and data.get('action') in MODES:
                 return self.respond(app.control(data['action'],data.get('id')))
         elif url=='/api/info':
-            return self.respond(dict(version=VERSION,allowed=sorted(app.allowed,key=int),templates=app.templates))
+            return self.respond(dict(version=VERSION,allowed=sorted(app.allowed,key=int),templates=app.templates,
+                                     developer=app.developer,developerIssue=environment.developer_issue() if app.developer else '',
+                                     cann=str(diagnostics.discover()[0]),dmi=str(environment.dmi_path() or '未发现')))
         elif url=='/api/devices':
             return self.respond(app.monitor())
         elif url=='/api/status':
@@ -334,6 +392,7 @@ def server(app,port):
 
 def cli(argv):
     parser=argparse.ArgumentParser(prog='ascend-bench web')
+    parser.add_argument('--developer',action='store_true',help='启用已准备好的 UBMEM 扩展')
     parser.add_argument('--port',type=int,default=8080)
     parser.add_argument('--results',type=Path,default=Path('results'))
     parser.add_argument('--allow-devices',default='')
@@ -341,10 +400,11 @@ def cli(argv):
     args=parser.parse_args(argv)
     if not 0<=args.port<=65535:
         parser.error('端口无效')
-    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None)
+    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None,args.developer)
     with server(platform,args.port) as httpd:
         print(f'Ascend Bench {VERSION}  http://127.0.0.1:{httpd.server_port}/',flush=True)
         print('访问码',platform.token,flush=True)
+        print('开发者模式：'+(environment.developer_issue() or '已启用') if args.developer else '标准模式',flush=True)
         print('授权卡号',args.allow_devices or '只读预览',flush=True)
         def terminate(*_):
             raise KeyboardInterrupt

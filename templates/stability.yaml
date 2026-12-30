@@ -2,4 +2,4 @@ name: 单卡稳定性
 settings: {devices: [0], repeat: 30, warmup: 2}
 tests:
   - {type: h2d, metric: latency, size: 4KB}
-  - {type: d2h, backend: ubmem, metric: bw, size: 4KB}
+  - {type: d2h, metric: latency, size: 4KB}

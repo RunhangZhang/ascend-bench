@@ -1,4 +1,5 @@
 from version import VERSION
+import environment
 import argparse, csv, json, math, os, re, shlex, shutil, socket, statistics, subprocess, sys
 from pathlib import Path
 from datetime import datetime
@@ -48,7 +49,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收'])]
     i=0
     while i<len(stages):
         key,title,opts=stages[i]
@@ -66,6 +67,38 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v=='测试方案与表格验收':
+                import suites
+                try:
+                    suites.menu(sys.modules[__name__],a.developer)
+                except (OSError,ValueError,KeyError,TypeError,ImportError) as exc:
+                    print('方案错误',exc)
+                continue
+            if v=='环境诊断 doctor':
+                import diagnostics
+                targets=['all','h2d','d2h','p2p','flops','hccl']
+                print('诊断目标：回车查全部，或输入 '+', '.join(targets))
+                target=input('目标 > ').strip().lower() or 'all'
+                if target not in targets:
+                    print('未知诊断目标')
+                    continue
+                try:
+                    diagnostics.cli(['doctor','--target',target]+(['--developer'] if a.developer else []))
+                except SystemExit as exc:
+                    if exc.code!=1: raise
+                continue
+            if v=='开发者模式 UBMEM':
+                if a.developer:
+                    a.developer=False
+                    print('已恢复标准模式')
+                else:
+                    issue=environment.developer_issue()
+                    if issue:
+                        print(issue)
+                    elif input('仅对本次会话启用 UBMEM？输入 y 确认 > ').strip().lower()=='y':
+                        a.developer=True
+                        print('开发者模式已启用')
+                continue
             if v=='hccl':
                 import hccl
                 return hccl.menu(a,choose)
@@ -77,7 +110,10 @@ def menu(a):
             if v=='flops':
                 stages += [('precision','精度',PREC),('devices','设备 ID',list(map(str,range(a.cards))))]
             elif v in KINDS:
-                stages += [('backend','方式（H2D/D2H 的 ubmem、acl 测带宽，default 测时延）', ['ubmem','urma'] if v=='p2p' else ['ubmem','acl','default'])]
+                choices=['urma'] if v=='p2p' else ['acl','default']
+                if a.developer:
+                    choices.insert(0,'ubmem')
+                stages += [('backend','方式（acl 测带宽，default 测时延）' if v!='p2p' else 'P2P 方式',choices)]
         elif key=='backend':
             a.metric=a.size='all'; a.devices=None; a.pair='2,3'
             stages=stages[:2]
@@ -111,9 +147,15 @@ def topologies(a):
 def plan(a):
     jobs=[]
     def match(k,x): return x=='all' or k in x.split(',')
+    dev=getattr(a,'developer',False)
+    if 'ubmem' in a.backend.split(','):
+        environment.require_developer(dev)
     for k,b,m in TESTS:
+        if b=='ubmem' and not dev: continue
         if not (match(k,a.kind) and match(b,a.backend) and match(m,a.metric)): continue
-        exe='ascend-dmi-ub' if b=='ubmem' else 'ascend-dmi'
+        if b=='ubmem':
+            environment.require_developer(dev)
+        exe=environment.command(b)
         if k=='p2p': groups=[a.pair]
         elif m=='latency': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else list(dict.fromkeys(re.split('[,;]',a.devices)))
         elif k=='flops': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else a.devices.split(',')
@@ -248,7 +290,8 @@ def report(out,rows,method='mad',source=None):
     book.save(out/'benchmark.xlsx')
 
 def parser_for_tests():
-    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 批量测试：run 配置.yaml [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p.add_argument('--developer',action='store_true',help='显式启用开发者能力，须提供同目录 ascend-dmi-ub')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
@@ -273,6 +316,8 @@ def parser_for_tests():
 
 def main():
     import insights
+    if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite'):
+        sys.argv.append(sys.argv.pop(1))
     if sys.argv[1:2]==['web']:
         import webapp
         return webapp.cli(sys.argv[2:])
@@ -296,7 +341,7 @@ def main():
         return diagnostics.cli(sys.argv[1:])
     if sys.argv[1:2] in (['baseline'],['compare'],['report']):
         return insights.cli(sys.argv[1:])
-    if sys.argv[1:2] in (['run'],['templates'],['batch-report']):
+    if sys.argv[1:2] in (['run'],['suite'],['templates'],['batch-report']):
         import batch
         return batch.cli(sys.argv[1:],sys.modules[__name__])
     p=parser_for_tests()
@@ -308,9 +353,13 @@ def main():
     if min(a.repeat,a.cards,a.timeout)<1: p.error('卡数、轮次、超时必须是正数')
     if a.kind=='p2p' and a.devices: p.error('P2P 使用 --pair 源卡,目的卡')
     if a.kind in ['h2d','d2h'] and a.backend=='all' and a.metric=='all' and a.size!='all':
-        p.error('指定大小时请选择 --metric latency 或 --backend ubmem')
+        p.error('指定大小时请选择 --metric latency，ACL 带宽由工具自动生成档位')
     if not a.kind:
+        if a.developer and environment.developer_issue():
+            print(environment.developer_issue())
+            a.developer=False
         print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
+        print('当前模式：'+('开发者' if a.developer else '标准')+' · [7] 环境诊断 · [8] 切换开发者模式')
         menu(a)
     import runner
     runner.run(a,plan,parse,report)

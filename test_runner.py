@@ -46,5 +46,5 @@ class Recovery(unittest.TestCase):
         result=io.StringIO()
         with patch('sys.argv',['bench','--dry-run']),patch('builtins.input',side_effect=['5','8,9','4KB']),contextlib.redirect_stdout(result):
             bench.main()
-        self.assertEqual(result.getvalue().count('--ds 8 --dd 9'),4)
-        self.assertEqual(result.getvalue().count('--ds 9 --dd 8'),4)
+        self.assertEqual(result.getvalue().count('--ds 8 --dd 9'),2)
+        self.assertEqual(result.getvalue().count('--ds 9 --dd 8'),2)

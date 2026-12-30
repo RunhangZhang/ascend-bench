@@ -2,4 +2,4 @@ name: 双向 P2P 矩阵
 settings: {devices: [0, 1], repeat: 3}
 tests:
   - {type: matrix, backend: urma, metric: latency, size: 4KB}
-  - {type: matrix, backend: ubmem, metric: bw, size: 4KB}
+  - {type: matrix, backend: urma, metric: bw, size: 4KB}

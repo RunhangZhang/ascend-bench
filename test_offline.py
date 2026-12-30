@@ -8,8 +8,8 @@ class Tests(unittest.TestCase):
     def test_matrix(self):
         a=NS(kind='all',backend='all',metric='all',size='all',precision='all',devices=None,pair='2,3',cards=16)
         jobs=bench.plan(a)
-        self.assertEqual(len(jobs),638)
-        self.assertEqual(len([j for j in jobs if j[:3]==('p2p','ubmem','bw')]),9)
+        self.assertEqual(len(jobs),476)
+        self.assertEqual(len([j for j in jobs if j[:3]==('p2p','ubmem','bw')]),0)
         self.assertEqual(len([j for j in jobs if j[:3]==('p2p','urma','bw')]),11)
         self.assertEqual(len([j for j in jobs if j[:3]==('h2d','acl','bw')]),12)
         self.assertEqual(len(set(j[3] for j in jobs if j[:3]==('h2d','acl','bw'))),12)
@@ -35,7 +35,7 @@ class Tests(unittest.TestCase):
             if cmd[0]=='npu-smi': return NS(returncode=0,stdout='| 10 | NPU | OK |\n| 11 | NPU | OK |\nNo running processes found in NPU 10\nNo running processes found in NPU 11',stderr='')
             kw['stdout'].write('{"Latency":[{"latency":"125 ns"}]}')
             return NS(returncode=0)
-        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','--yes','--output',d]),patch('builtins.input',side_effect=['3','3','11,12','1-2']),patch('shutil.which',return_value='mock'),patch.object(subprocess,'run',fake):
+        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','--yes','--output',d]),patch('builtins.input',side_effect=['3','2','11,12','1-2']),patch('shutil.which',return_value='mock'),patch.object(subprocess,'run',fake):
             bench.main()
             out=next(Path(d).iterdir())
             self.assertEqual(len(json.loads((out/'rows.json').read_text())),4)

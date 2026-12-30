@@ -8,16 +8,16 @@
 <button>进入控制台 →</button><p class="warn" id="loginError"></p></form></div>
 <div id="shell" hidden>
 <header><div class="logo"><i></i>Ascend Bench <small id="version"></small></div>
-<nav><button data-tab="home" class="selected">测试中心</button><button data-tab="jobs">任务与日志</button><button data-tab="reports">历史报告</button><button data-tab="compare">基线对比</button></nav>
+<nav><button data-tab="home" class="selected">测试中心</button><button data-tab="doctor">环境诊断</button><button data-tab="jobs">任务与日志</button><button data-tab="reports">历史报告</button><button data-tab="compare">基线对比</button></nav>
 <span class="live" id="badge">本机服务</span></header>
 <main><div id="notice" role="alert" hidden></div>
 <section id="home">
 <div class="heading"><div><div class="kicker">DEVICE MONITOR</div><h1>设备概览</h1></div>
-<div class="line"><small id="updated"></small><button class="light" id="refresh">刷新设备</button></div></div>
-<div class="panel"><div class="row"><strong id="count">正在读取设备…</strong><span id="scope"></span></div>
+<div class="line"><button class="light" id="openDoctor">环境诊断</button><small id="updated"></small><button class="light" id="refresh">刷新设备</button></div></div>
+<div class="panel"><div class="row"><strong id="count">正在读取设备…</strong><span id="mode"></span><span id="scope"></span></div>
 <div id="cards"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
 <div class="heading"><div><div class="kicker">BENCHMARK</div><h1>新建测试</h1></div>
-<div class="switch"><button id="formTab" class="selected">参数配置</button><button id="yamlTab">YAML 模板</button></div></div>
+<div class="switch"><button id="formTab" class="selected">参数配置</button><button id="yamlTab">方案与验收</button></div></div>
 <div class="split"><div class="panel">
 <div id="formPane"><div class="grid">
 <label>测试类型<select id="kind"><option value="h2d">H2D · 主机到设备</option><option value="d2h">D2H · 设备到主机</option><option value="p2p">P2P · 卡间传输</option><option value="matrix">P2P · 性能矩阵</option><option value="flops">算力</option><option value="hccl">HCCL · 集合通信</option></select></label>
@@ -30,6 +30,10 @@
 <label id="dtypeBox" hidden>数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
 </div><p id="tip"></p></div>
 <div id="yamlPane" hidden><label>预置模板<select id="template"></select></label>
+<div class="row"><label class="upload">导入 Excel<input type="file" id="sheet" accept=".xlsx" hidden></label><button id="editSuite" class="light">选择任务与验收线</button><button id="excel" class="light">导出 Excel</button></div>
+<div id="editor" hidden><p>勾选保留项。时延填上限，带宽和算力填下限。留空只采集。</p><div id="suiteRows"></div>
+<label>替换设备组或卡对 · 留空保留原拓扑<input id="groupIds" placeholder="例如 0,1"></label>
+<button id="applySuite">应用到方案</button></div>
 <label>编辑配置 · 执行前请核对设备号<textarea id="yaml" spellcheck="false"></textarea></label>
 <div class="row"><label class="upload">导入 YAML<input id="upload" type="file" accept=".yaml,.yml" hidden></label><button id="download" class="light">保存 YAML</button></div></div>
 <button id="preview">预览执行计划 →</button></div>
@@ -37,6 +41,17 @@
 <pre id="commands">先选择设备并预览，在这里检查实际执行命令。</pre><p id="issues"></p>
 <label class="check"><input type="checkbox" id="confirm" disabled>已获得所选资源使用权，确认按此计划执行</label>
 <button id="start" disabled>开始测试</button></div></div></section>
+<section id="doctor" hidden>
+<div class="heading"><div><div class="kicker">ENVIRONMENT</div><h1>环境诊断</h1></div></div>
+<div class="panel"><div class="row"><h2 id="envMode"></h2><small>只读检查 · 不启动打流</small></div>
+<p id="paths"></p><p id="devHint"></p>
+<div class="line"><label>诊断范围<select id="target"><option value="all">全部环境</option><option value="p2p">P2P</option><option value="h2d">H2D</option><option value="d2h">D2H</option><option value="flops">算力</option><option value="hccl">HCCL</option></select></label>
+<label class="check"><input id="skipUb" type="checkbox">跳过 HCCL 的 UB 链路查询</label>
+<button id="checkEnv">开始诊断</button></div>
+<p id="doctorState" role="status">检查 CANN、设备健康与占用、测试工具、动态库和所选通信环境。链路检查可能需要一分钟。</p>
+<div id="doctorLinks" class="line"></div></div>
+<div class="panel" id="doctorResults" hidden><div class="row"><h2>检查结果</h2><label class="check"><input type="checkbox" id="problems">只看失败和警告</label></div>
+<div id="checks"></div></div></section>
 <section id="jobs" hidden><div class="heading"><div><div class="kicker">TASK MONITOR</div><h1>任务与日志</h1></div><span id="state" class="live"></span></div>
 <div class="panel"><div class="row"><h2 id="task">暂无任务</h2><strong id="progressText"></strong></div>
 <progress id="progress" max="1" value="0"></progress>

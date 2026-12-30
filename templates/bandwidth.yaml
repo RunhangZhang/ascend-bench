@@ -1,0 +1,6 @@
+name: 双卡基础带宽验收
+settings: {devices: [0, 1], repeat: 3, warmup: 1}
+tests:
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}
+  - {type: matrix, backend: urma, metric: bw}

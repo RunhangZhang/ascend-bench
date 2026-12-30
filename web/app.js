@@ -1,13 +1,13 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let settings, ticket, job={}, historyItems=[], yamlMode=false, previewSeq=0;
-const options = {
+const allOptions = {
  h2d:[['default:latency','时延'],['ubmem:bw','UBMEM 带宽'],['acl:bw','ACL 自动阶梯']],
  p2p:[['urma:latency','URMA 时延'],['ubmem:latency','UBMEM 时延'],['urma:bw','URMA 带宽'],['ubmem:bw','UBMEM 带宽']],
  flops:['fp16','bf16','fp32','hf32','int8'],
  hccl:[['aiv,ccu','AIV + CCU'],['aiv','AIV'],['ccu','CCU'],['default','Default'],['aicpu_ts','AICPU TS']]
 };
-options.d2h=options.h2d;options.matrix=options.p2p;
+const options={};
 function list(id,items){
  $(id).replaceChildren(...items.map(item=>Array.isArray(item)?new Option(item[1],item[0]):new Option(item,item)));
 }
@@ -41,7 +41,7 @@ function invalidate(){
  $('confirm').checked=false;$('confirm').disabled=true;$('start').disabled=true;
 }
 function switchMode(yaml){
- yamlMode=yaml;highlight();
+ closeSuite();yamlMode=yaml;highlight();
  $('formPane').hidden=yaml;$('yamlPane').hidden=!yaml;
  $('formTab').classList.toggle('selected',!yaml);$('yamlTab').classList.toggle('selected',yaml);
  invalidate();
@@ -173,10 +173,19 @@ $('diff').onclick=run(async()=>{
 });
 let started=false;
 async function init(){
- settings=await api('info');$('gate').hidden=true;$('shell').hidden=false;
+ settings=await api('info');
+ const enabled=settings.developer&&!settings.developerIssue;
+ for(const k of ['h2d','p2p']){
+  options[k]=allOptions[k].filter(x=>!x[0].startsWith('ubmem')||enabled);
+ }
+ options.d2h=options.h2d;options.matrix=options.p2p;options.flops=allOptions.flops;options.hccl=allOptions.hccl;
+ $('mode').textContent=$('envMode').textContent=enabled?'开发者模式 · UBMEM 已启用':settings.developer?'开发者模式 · UBMEM 不可用':'标准模式';
+ $('paths').textContent='CANN  '+settings.cann+'\nAscend-DMI  '+settings.dmi;
+ $('devHint').textContent=settings.developerIssue||(enabled?'UBMEM 扩展已就绪。':'标准模式不需要 UBMEM 扩展。开发者请在 Ascend-DMI/bin 准备 ascend-dmi-ub 后，用 web --developer 启动。');
+ $('gate').hidden=true;$('shell').hidden=false;
  $('version').textContent='v'+settings.version;
  $('scope').textContent=settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
- list('template',Object.keys(settings.templates));$('template').value='quick';$('template').onchange();
+ list('template',Object.entries(settings.templates).map(([k,v])=>[k,k+' · '+(v.match(/^name: *(.*)/m)?.[1]||'')]));$('template').value='quick';$('template').onchange();
  list('op',['all_reduce','reduce_scatter','reduce_scatterv','reduce','all_gather','all_gatherv','alltoall','alltoallv','alltoallvc','broadcast','scatter']);
  configure();await poll();
  if(!started){
@@ -192,3 +201,80 @@ $('login').onsubmit=async e=>{
  catch(err){$('loginError').textContent=err.message;}
 };
 init().catch(e=>{if(!$('shell').hidden)alertBox(e.message);});
+
+$('openDoctor').onclick=run(()=>tab('doctor'));
+$('target').onchange=()=>{$('skipUb').disabled=!['all','hccl'].includes($('target').value);};
+let checks=[];
+function showChecks(){
+ const rows=checks.filter(r=>!$('problems').checked||['FAIL','WARN'].includes(r[0]));
+ $('checks').replaceChildren(...rows.map(row=>{
+  const el=document.createElement('div');el.className='envRow';
+  for(const value of row){
+   const span=document.createElement('span');span.textContent=value;el.append(span);
+  }
+  el.firstChild.className='result'+row[0];return el;
+ }));
+ if(!rows.length)$('checks').textContent='未发现失败或警告。';
+}
+$('problems').onchange=showChecks;
+$('checkEnv').onclick=run(async()=>{
+ $('checkEnv').disabled=$('target').disabled=true;
+ $('doctorLinks').replaceChildren();$('doctorResults').hidden=true;
+ $('doctorState').textContent='正在检查本机环境，请稍候…';
+ try{
+  const result=await api('doctor',{target:$('target').value,skip_ub:$('skipUb').checked});
+  checks=result.checks;
+  $('doctorState').textContent=['FAIL','WARN','PASS','INFO'].map(code=>code+' '+checks.filter(r=>r[0]===code).length).join('  ·  ');
+  $('doctorLinks').append(link(result.path,'打开 HTML 报告 ↗'),link(result.path.replace('.html','.json'),'下载 JSON'));
+  $('doctorResults').hidden=false;showChecks();
+ }catch(err){$('doctorState').textContent='诊断未完成';throw err;}
+ finally{$('checkEnv').disabled=$('target').disabled=false;}
+});
+
+function closeSuite(){
+ $('editor').hidden=true;$('groupIds').value='';
+ $('preview').disabled=$('excel').disabled=$('download').disabled=false;
+}
+for(const id of ['template','upload','yaml'])$(id).addEventListener(id==='yaml'?'input':'change',closeSuite);
+function editSuite(data){
+ invalidate();
+ $('suiteRows').replaceChildren(...data.rows.map((task,i)=>{
+  const row=document.createElement('div'),label=document.createElement('label');
+  const check=document.createElement('input'),limit=document.createElement('input'),unit=document.createElement('select');
+  check.type='checkbox';check.checked=true;check.value=i+1;
+  label.append(check,document.createTextNode([task.name||task.type,task.backend,task.metric||task.op,task.size||task.precision,task.pair||task.devices].filter(Boolean).join(' · ')));
+  limit.type='number';limit.step='any';limit.placeholder='目标值';limit.value=task.target??'';
+  const units=task.type==='hccl'?['us','GB/s']:task.type==='flops'?['TFLOPS','TOPS']:task.metric==='latency'?['ns']:task.metric==='bw'?['GB/s']:['ns','GB/s'];
+  units.forEach(u=>unit.add(new Option(u,u)));unit.value=task.unit||units[0];
+  row.append(label,limit,unit);return row;
+ }));
+ $('editor').hidden=false;
+ $('preview').disabled=$('excel').disabled=$('download').disabled=true;
+}
+$('editSuite').onclick=run(async()=>editSuite(await api('suite',{yaml:$('yaml').value})));
+$('applySuite').onclick=run(async()=>{
+ const indices=[],limits=[];
+ for(const row of $('suiteRows').children){
+  const [check,limit]=row.querySelectorAll('input');
+  if(!check.checked)continue;
+  if(!limit.validity.valid)throw Error('请输入有效目标值');
+  indices.push(+check.value);limits.push(limit.value?[Number(limit.value),row.lastChild.value]:null);
+ }
+ const data=await api('suite',{yaml:$('yaml').value,indices,limits,devices:$('groupIds').value.trim()});
+ $('yaml').value=data.yaml;closeSuite();invalidate();
+});
+$('sheet').onchange=run(async()=>{
+ const file=$('sheet').files[0];if(!file)return;
+ $('sheet').value='';invalidate();
+ if(file.size>350000)throw Error('请选择小于 350 KB 的标准方案表');
+ const bytes=new Uint8Array(await file.arrayBuffer());
+ let s='';for(const byte of bytes)s+=String.fromCharCode(byte);
+ const data=await api('suite',{file:btoa(s)});
+ closeSuite();$('yaml').value=data.yaml;editSuite(data);
+});
+$('excel').onclick=run(async()=>{
+ const data=await api('suite',{yaml:$('yaml').value,export:true});
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(data.file),c=>c.charCodeAt(0))]));
+ a.download='suite.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+});

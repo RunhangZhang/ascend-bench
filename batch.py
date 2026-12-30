@@ -14,6 +14,7 @@ import hccl_report
 import insights
 import runner
 import spikes
+import suites
 from version import VERSION
 
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
@@ -29,6 +30,10 @@ FIELDS = {
 
 
 def load_config(path):
+    if path.suffix.lower()=='.xlsx':
+        if path.stat().st_size>350000:
+            raise ValueError('方案文件过大')
+        return suites.read(path.read_bytes())
     try:
         import yaml
     except ImportError:
@@ -98,7 +103,8 @@ def prepare(config, args, app):
             kind = item.get('type') if isinstance(item,dict) else None
             if not isinstance(kind,str) or kind not in FIELDS:
                 raise ValueError('未知测试类型')
-            check_fields(item, COMMON | FIELDS[kind] | {'type','name'})
+            check_fields(item, COMMON | FIELDS[kind] | {'type','name','target','unit'})
+            suites.validate(item)
             title = label(item.get('name',kind))
             opts = {**settings, **item}
             if kind in ('hccl','p2p'):
@@ -117,8 +123,9 @@ def prepare(config, args, app):
             if kind=='p2p' and 'pair' not in opts:
                 raise ValueError('请指定 pair')
             a = app.parser_for_tests().parse_args([kind])
+            a.developer=getattr(args,'developer',False)
             for k,v in opts.items():
-                if k not in ('name','type'):
+                if k not in ('name','type','unit','target'):
                     setattr(a,k,option(k,v))
             if a.pair=='auto' or a.devices=='auto':
                 if pool is None:
@@ -190,6 +197,14 @@ def summary(root, state):
         state['status']='PASS'
     tables = {'批次汇总':overview,'性能分布':stats,'尖峰明细':events}
     tables.update(collective)
+    config = insights.read(root/'config.json') if (root/'config.json').is_file() else None
+    if config:
+        results,details=suites.assess(config,state,stats)
+        tables['验收汇总']=[['序号','任务','目标值','单位']+suites.RESULT]+[
+            [e['id'],e['name'],t.get('target'),t.get('unit')]+r
+            for e,t,r in zip(state['tasks'],config['tests'],results)]
+        tables['验收明细']=details
+        state['acceptance']=[r[-1] for r in results]
     for title, rows in tables.items():
         with (root/(title+'.csv')).open('w',encoding='utf-8-sig',newline='') as stream:
             csv.writer(stream).writerows(map(spreadsheet_safe,rows))
@@ -214,6 +229,8 @@ def summary(root, state):
             sheet.append(spreadsheet_safe(row))
         sheet.freeze_panes = 'C2'
         sheet.auto_filter.ref = sheet.dimensions
+    if config:
+        suites.sheet(book,dict(config,name=state['name']),results)
     book.save(root/'batch.xlsx')
 
 
@@ -222,6 +239,9 @@ def execute(args, app):
     name, tasks = prepare(cfg, args, app)
     print(name, '任务数',len(tasks),'正式命令数',sum(t[2]['planned'] for t in tasks))
     for a,jobs,row in tasks:
+        task=cfg['tests'][row['id']-1]
+        if 'target' in task:
+            print('验收目标',task['target'],task['unit'])
         print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat)
         for job in jobs if args.dry_run else jobs[:1]:
             print(shlex.join(job[5]))
@@ -262,18 +282,42 @@ def execute(args, app):
             state['status'] = row['status'] if rc or row is tasks[-1][2] else '运行中'
             runner.save(root/'batch.json',state)
             summary(root,state)
+            runner.save(root/'batch.json',state)
         if rc:
             print(row['status'],row['reason'])
             raise SystemExit(rc)
+    print('验收结论',state.get('acceptance',[]))
     print(root/'report.html')
 
 
 def cli(argv,app):
     if argv[0]=='templates':
-        for path in sorted(TEMPLATES.glob('*.yaml')):
+        for path in sorted(TEMPLATES.rglob('*.yaml') if '--developer' in argv else TEMPLATES.glob('*.yaml')):
             print(path)
         return
     parser = argparse.ArgumentParser(prog='ascend-bench '+argv[0])
+    if argv[0]=='suite':
+        parser.add_argument('config',type=Path,nargs='?')
+        parser.add_argument('--developer',action='store_true')
+        parser.add_argument('--save',type=Path)
+        parser.add_argument('--select')
+        parser.add_argument('--devices',default='')
+        a=parser.parse_args(argv[1:])
+        if not a.config:
+            return suites.menu(app,a.developer)
+        cfg=load_config(a.config)
+        check_fields(cfg,{'name','settings','tests'})
+        ids=list(map(int,a.select.split(','))) if a.select else list(range(1,len(cfg['tests'])+1))
+        cfg=suites.select(cfg,ids,a.devices)
+        prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=a.developer),app)
+        if not a.save or a.save.suffix not in ('.yaml','.xlsx'):
+            raise ValueError('请用 --save 指定新的 .yaml 或 .xlsx 文件')
+        import yaml
+        content=suites.export(cfg) if a.save.suffix=='.xlsx' else yaml.safe_dump(cfg,allow_unicode=True).encode()
+        with a.save.open('xb') as stream:
+            stream.write(content)
+        print(a.save)
+        return
     if argv[0]=='batch-report':
         parser.add_argument('directory',type=Path)
         root = parser.parse_args(argv[1:]).directory
@@ -285,6 +329,7 @@ def cli(argv,app):
         runner.save(root/'batch.json',state)
         print(root/'report.html')
         return
+    parser.add_argument('--developer',action='store_true')
     parser.add_argument('config',type=Path)
     parser.add_argument('--devices')
     parser.add_argument('--output',type=Path,default=Path('results'))

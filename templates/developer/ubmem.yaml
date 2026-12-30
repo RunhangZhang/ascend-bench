@@ -1,0 +1,5 @@
+name: 开发者 UBMEM
+settings: {devices: [0], repeat: 30, warmup: 2}
+tests:
+  - {type: h2d, backend: ubmem, metric: bw, size: 4KB}
+  - {type: d2h, backend: ubmem, metric: bw, size: 4KB}
