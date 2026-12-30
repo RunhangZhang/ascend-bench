@@ -247,6 +247,30 @@ def report(out,rows,method='mad',source=None):
             sheet.column_dimensions[get_column_letter(j)].width=40 if j in [4,6,13] else 17
     book.save(out/'benchmark.xlsx')
 
+def parser_for_tests():
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='批量测试：run 配置.yaml [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
+    p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
+    for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
+    p.add_argument('--pair',default='2,3')
+    p.add_argument('--devices')
+    p.add_argument('--cards',type=int,default=16)
+    p.add_argument('--repeat',type=int,default=1)
+    p.add_argument('--timeout',type=int,default=300)
+    p.add_argument('--dry-run',action='store_true')
+    p.add_argument('--yes',action='store_true')
+    p.add_argument('--output',default='results')
+    p.add_argument('directory',nargs='?')
+    p.add_argument('--profile',choices=['quick','standard','stable'])
+    p.add_argument('--wait',type=int,default=0)
+    p.add_argument('--warmup',type=int,default=0)
+    p.add_argument('--report',type=Path)
+    p.add_argument('--topology')
+    p.add_argument('--threshold',type=float,default=10)
+    import hccl
+    hccl.arguments(p)
+    return p
+
 def main():
     import insights
     if sys.argv[1:2]==['analyze']:
@@ -269,27 +293,10 @@ def main():
         return diagnostics.cli(sys.argv[1:])
     if sys.argv[1:2] in (['baseline'],['compare'],['report']):
         return insights.cli(sys.argv[1:])
-    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
-    p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
-    p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
-    for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
-    p.add_argument('--pair',default='2,3')
-    p.add_argument('--devices')
-    p.add_argument('--cards',type=int,default=16)
-    p.add_argument('--repeat',type=int,default=1)
-    p.add_argument('--timeout',type=int,default=300)
-    p.add_argument('--dry-run',action='store_true')
-    p.add_argument('--yes',action='store_true')
-    p.add_argument('--output',default='results')
-    p.add_argument('directory',nargs='?')
-    p.add_argument('--profile',choices=['quick','standard','stable'])
-    p.add_argument('--wait',type=int,default=0)
-    p.add_argument('--warmup',type=int,default=0)
-    p.add_argument('--report',type=Path)
-    p.add_argument('--topology')
-    p.add_argument('--threshold',type=float,default=10)
-    import hccl
-    hccl.arguments(p)
+    if sys.argv[1:2] in (['run'],['templates'],['batch-report']):
+        import batch
+        return batch.cli(sys.argv[1:],sys.modules[__name__])
+    p=parser_for_tests()
     a=p.parse_args()
     if a.threshold<0 or not math.isfinite(a.threshold): p.error('阈值必须为非负数')
     if a.report:

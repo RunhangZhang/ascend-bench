@@ -1,0 +1,10 @@
+name: 双机 32 卡 HCCL
+# 替换文档地址和网卡后再执行
+tests:
+  - type: hccl
+    ranks: 32
+    hosts: [192.0.2.1, 192.0.2.2]
+    nic: enp
+    mode: [aiv, ccu]
+    op: all_reduce
+    size: 4KB

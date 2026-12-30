@@ -18,8 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - if: matrix.python == '3.12'
-        run: python3 -m pip install -r requirements.txt
+      - run: python3 -m pip install -r requirements.txt
       - run: bash package.sh
       - name: Verify extracted package
         run: |

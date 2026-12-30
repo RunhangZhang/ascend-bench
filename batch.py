@@ -1,0 +1,283 @@
+"""Validated, sequential benchmark suites using the single-job runner."""
+import argparse
+import csv
+import json
+import re
+import shlex
+import subprocess
+import sys
+from datetime import datetime
+from html import escape
+from pathlib import Path
+
+import insights
+import runner
+import spikes
+from version import VERSION
+
+TEMPLATES = Path(__file__).resolve().parent / 'templates'
+COMMON = {'repeat', 'warmup', 'timeout', 'wait', 'cards'}
+FIELDS = {
+    'h2d': {'backend', 'metric', 'devices', 'size'},
+    'd2h': {'backend', 'metric', 'devices', 'size'},
+    'flops': {'devices', 'precision'},
+    'p2p': {'pair', 'backend', 'metric', 'size'},
+    'matrix': {'devices', 'backend', 'metric', 'size'},
+    'hccl': {'op', 'mode', 'hosts', 'nic', 'ranks', 'size'},
+}
+
+
+def load_config(path):
+    try:
+        import yaml
+    except ImportError:
+        raise ValueError('运行 YAML 需要 PyYAML，请安装 requirements.txt 中的依赖')
+
+    class Loader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            mapping = super().construct_mapping(node, deep)
+            if len(mapping) != len(node.value):
+                raise ValueError('YAML 中存在重复字段')
+            return mapping
+
+    if path.stat().st_size > 262144:
+        raise ValueError('配置超过 256 KiB')
+    text = path.read_text(encoding='utf-8-sig')
+    try:
+        if any(isinstance(t, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken)) for t in yaml.scan(text)):
+            raise ValueError('请展开 YAML 锚点和别名')
+        return yaml.load(text, Loader=Loader)
+    except (yaml.YAMLError, RecursionError) as error:
+        raise ValueError(f'YAML 格式错误 {error}') from error
+
+
+def check_fields(obj, allowed):
+    if not isinstance(obj, dict):
+        raise ValueError('需要 YAML 键值映射')
+    unknown = set(obj)-allowed
+    if unknown:
+        raise ValueError('不支持的字段 '+', '.join(map(str, unknown)))
+
+
+def label(text):
+    if not isinstance(text, str) or not text.strip() or len(text)>100 or not text.isprintable():
+        raise ValueError('名称需为 1–100 个可打印字符')
+    return text.strip()
+
+
+def option(key, value):
+    if key in COMMON or key=='ranks':
+        lower = 0 if key in ('warmup','wait') else 1
+        if type(value) is not int or not lower <= value <= (256 if key=='cards' else 100000):
+            raise ValueError('数值越界或不是整数 '+key)
+        return value
+    values = value if isinstance(value,list) else [value]
+    if not values or any(type(v) not in (str,int) or not str(v).strip() for v in values):
+        raise ValueError('无效参数 '+key)
+    result = ','.join(str(v) for v in values)
+    if key in ('devices','pair') and result != 'auto' and not re.fullmatch(r'(?:0|[1-9]\d*)(?:,(?:0|[1-9]\d*))*',result):
+        raise ValueError('请指定明确卡号列表或 auto')
+    return result
+
+
+def prepare(config, args, app):
+    check_fields(config, {'name','settings','tests'})
+    name = label(config.get('name','Ascend Bench'))
+    settings = config.get('settings',{})
+    check_fields(settings, COMMON | {'devices'})
+    tests = config.get('tests')
+    if not isinstance(tests,list) or not 1 <= len(tests) <= 256:
+        raise ValueError('tests 需要 1–256 项')
+    for k,v in settings.items():
+        option(k,v)
+    planned = []
+    pool = None
+    for index, item in enumerate(tests,1):
+        try:
+            kind = item.get('type') if isinstance(item,dict) else None
+            if not isinstance(kind,str) or kind not in FIELDS:
+                raise ValueError('未知测试类型')
+            check_fields(item, COMMON | FIELDS[kind] | {'type','name'})
+            title = label(item.get('name',kind))
+            opts = {**settings, **item}
+            if kind in ('hccl','p2p'):
+                if args.devices is not None:
+                    raise ValueError('--devices 不能覆盖 p2p 或 hccl，请编辑配置')
+                opts.pop('devices',None)
+            else:
+                if args.devices is not None:
+                    opts['devices'] = args.devices
+                if 'devices' not in opts:
+                    raise ValueError('请指定 devices')
+            if kind=='p2p' and 'pair' not in opts:
+                raise ValueError('请指定 pair')
+            a = app.parser_for_tests().parse_args([kind])
+            for k,v in opts.items():
+                if k not in ('name','type'):
+                    setattr(a,k,option(k,v))
+            if a.pair=='auto' or a.devices=='auto':
+                if pool is None:
+                    pool = runner.idle(runner.snapshot())
+                free = [str(i) for i in range(a.cards) if str(i) in pool]
+                count = 2 if kind in ('p2p','matrix') else 1
+                if len(free)<count:
+                    raise ValueError('空闲卡不足')
+                setattr(a,'pair' if kind=='p2p' else 'devices',','.join(free[:count]))
+            if kind=='hccl':
+                if a.ranks==32 and not a.hosts:
+                    raise ValueError('32 卡需要指定 hosts')
+                if not args.dry_run and any(h in ('192.0.2.1','192.0.2.2') for h in a.hosts.split(',')):
+                    raise ValueError('请先替换 HCCL 示例地址')
+            elif kind!='flops':
+                allowed = [(b,m) for t,b,m in app.TESTS if t==('p2p' if kind=='matrix' else kind)]
+                for n,key in enumerate(('backend','metric')):
+                    val = getattr(a,key)
+                    if val!='all' and not set(val.split(',')) <= {t[n] for t in allowed}:
+                        raise ValueError('不支持的 '+key)
+            jobs = runner.build_jobs(a,app.plan)
+            for idx,attr in [(1,'backend'),(2,'metric')]:
+                val = getattr(a,attr)
+                if val!='all' and not set(val.split(',')) <= {j[idx] for j in jobs}:
+                    raise ValueError('参数组合不匹配 '+attr)
+            devices = sorted({d for job in jobs for d in job[6]},key=int)
+            row = dict(id=index, name=title, type=kind, devices=','.join(devices),
+                       planned=len(jobs)*a.repeat, status='未执行', reason='', path='')
+            planned.append((a,jobs,row))
+        except ValueError as e:
+            raise ValueError(f'第 {index} 项 {e}') from e
+    return name, planned
+
+
+def spreadsheet_safe(row):
+    return ["'"+v if isinstance(v,str) and v.startswith(('=','+','-','@')) else v for v in row]
+
+
+def summary(root, state):
+    head = ['序号','任务','类型','设备','计划','成功','失败','未完成','状态','说明','子报告']
+    overview = [head]
+    stats = [['序号','任务']+spikes.KEYS+spikes.STATS]
+    events = [['序号','任务']+spikes.KEYS+spikes.EVENTS]
+    links = []
+    for entry in state['tasks']:
+        folder = root/entry['path'] if entry['path'] else None
+        ok = bad = 0
+        link = ''
+        if folder and (folder/'rows.json').is_file():
+            data = insights.load(folder)
+            ok,bad,_ = insights.counts(data)
+            tables,_ = spikes.analyze(data['rows'],'mad')
+            for tab,key in [(stats,'性能分布'),(events,'尖峰明细')]:
+                tab.extend([[entry['id'],entry['name'],*r] for r in tables[key][1:]])
+            if ok+bad==entry['planned'] and entry['status'] in ('暂停','FAIL') and entry['reason'] in ('设备暂不可用','手动中断','请检查子任务日志'):
+                entry['status'] = 'FAIL' if bad else 'PASS'
+                if not bad:
+                    entry['reason'] = ''
+            if (folder/'report.html').is_file():
+                link = entry['path']+'/report.html'
+                links.append(f'<a href="{escape(link)}">{entry["id"]} · {escape(entry["name"])}</a>')
+        overview.append([entry[k] for k in ('id','name','type','devices','planned')]+
+                        [ok,bad,entry['planned']-ok-bad,entry['status'],entry['reason'],link])
+    if state['tasks'] and all(row['status']=='PASS' for row in state['tasks']):
+        state['status']='PASS'
+    tables = {'批次汇总':overview,'性能分布':stats,'尖峰明细':events}
+    for title, rows in tables.items():
+        with (root/(title+'.csv')).open('w',encoding='utf-8-sig',newline='') as stream:
+            csv.writer(stream).writerows(map(spreadsheet_safe,rows))
+    body = [f'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Ascend Bench {VERSION}</title>',
+            '<style>body{margin:4%;font:15px system-ui;color:#17314b}a{color:#00786b} .scroll{overflow:auto;max-height:60vh}table{border-collapse:collapse;white-space:nowrap}td,th{padding:9px}th{position:sticky;top:0;background:#17314b;color:white}tr:nth-child(even){background:#edf4fb}.bad{color:#ad3417}</style>',
+            f'<h1>{escape(state["name"])} · {escape(state["status"])}</h1>',
+            f'<p>Ascend Bench {VERSION} · {len(overview)-1} 项任务 · {len(stats)-1} 组指标 · {len(events)-1} 个尖峰</p>',
+            '<p>按命令计数，预热不计。PASS 表示执行和解析成功。各任务独立统计，默认 MAD，少于 10 条成功样本不判尖峰。</p>',
+            ' &nbsp; '.join(links)]
+    for title,rows in tables.items():
+        body.append('<h2>'+title+'</h2>'+insights.table(rows[0],rows[1:]))
+    (root/'report.html').write_text(''.join(body)+'</html>',encoding='utf8')
+    try:
+        from openpyxl import Workbook
+    except ImportError:
+        return
+    book = Workbook()
+    book.remove(book.active)
+    for title,rows in tables.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(spreadsheet_safe(row))
+        sheet.freeze_panes = 'C2'
+        sheet.auto_filter.ref = sheet.dimensions
+    book.save(root/'batch.xlsx')
+
+
+def execute(args, app):
+    cfg = load_config(args.config)
+    name, tasks = prepare(cfg, args, app)
+    print(name, '任务数',len(tasks),'正式命令数',sum(t[2]['planned'] for t in tasks))
+    for a,jobs,row in tasks:
+        print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat)
+        for job in jobs if args.dry_run else jobs[:1]:
+            print(shlex.join(job[5]))
+    if args.dry_run:
+        return
+    if not args.yes and input('已获得上述全部资源的使用权？输入 y 串行启动 > ')!='y':
+        raise SystemExit(2)
+    root = args.output/datetime.now().strftime('batch-%Y%m%d-%H%M%S-%f')
+    root.mkdir(parents=True,mode=0o700)
+    print('批次目录',root,flush=True)
+    state = dict(version=VERSION,name=name,status='运行中',tasks=[x[2] for x in tasks])
+    runner.save(root/'config.json',cfg)
+    runner.save(root/'batch.json',state)
+    for a,jobs,row in tasks:
+        dest = root/f'{row["id"]:03}-{a.kind}'
+        a.output, a.yes = str(dest), True
+        row['status'] = '运行中'
+        runner.save(root/'batch.json',state)
+        rc = 0
+        try:
+            runner.run(a,app.plan,app.parse,app.report)
+        except SystemExit as ex:
+            rc = ex.code or 1
+            row['reason'] = '设备暂不可用' if rc==2 else '请检查子任务日志'
+        except KeyboardInterrupt:
+            rc,row['reason'] = 130,'手动中断'
+        except (ValueError,OSError,subprocess.TimeoutExpired) as ex:
+            rc,row['reason'] = 1,str(ex)[:400]
+        finally:
+            if not rc and sys.exc_info()[0] is not None:
+                rc,row['reason'] = 1,'运行异常'
+            folders = sorted(dest.glob('*/rows.json'))
+            if folders:
+                row['path'] = str(folders[-1].parent.relative_to(root))
+            if not rc and not folders:
+                rc,row['reason'] = 1,'未生成结果'
+            row['status'] = '暂停' if rc in (2,130) else 'FAIL' if rc else 'PASS'
+            state['status'] = row['status'] if rc or row is tasks[-1][2] else '运行中'
+            runner.save(root/'batch.json',state)
+            summary(root,state)
+        if rc:
+            print(row['status'],row['reason'])
+            raise SystemExit(rc)
+    print(root/'report.html')
+
+
+def cli(argv,app):
+    if argv[0]=='templates':
+        for path in sorted(TEMPLATES.glob('*.yaml')):
+            print(path)
+        return
+    parser = argparse.ArgumentParser(prog='ascend-bench '+argv[0])
+    if argv[0]=='batch-report':
+        parser.add_argument('directory',type=Path)
+        root = parser.parse_args(argv[1:]).directory
+        state = insights.read(root/'batch.json')
+        for row in state['tasks']:
+            if row['path'] and not re.fullmatch(r'\d{3}-[a-z0-9]+/[0-9-]+',row['path']):
+                raise ValueError('子报告路径异常')
+        summary(root,state)
+        runner.save(root/'batch.json',state)
+        print(root/'report.html')
+        return
+    parser.add_argument('config',type=Path)
+    parser.add_argument('--devices')
+    parser.add_argument('--output',type=Path,default=Path('results'))
+    parser.add_argument('--yes',action='store_true')
+    parser.add_argument('--dry-run',action='store_true')
+    execute(parser.parse_args(argv[1:]),app)

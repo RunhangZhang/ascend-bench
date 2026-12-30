@@ -9,9 +9,10 @@ from version import VERSION
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-files = """ascend-bench bench.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
+files = """ascend-bench bench.py batch.py test_batch.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
 test_hccl.py test_insights.py test_offline.py test_runner.py
 README.md requirements.txt topology.example.json package.sh""".split()
+files += sorted(str(p) for p in Path("templates").glob("*.yaml"))
 out = Path(f"dist/Ascend-Bench-v{VERSION}.zip")
 out.parent.mkdir(exist_ok=True)
 tmp = out.with_suffix(".tmp")

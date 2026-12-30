@@ -1,8 +1,8 @@
-# Ascend Bench V1.7
+# Ascend Bench V1.8
 
 用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V1.7 在单张空闲 NPU 上完成 4KB H2D 时延 20 轮和 D2H UBMEM 带宽 12 轮验证，另用合成数据核对统计边界。V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
+**验证范围**　V1.8 六套模板已通过命令预览，单卡快检和自定义批次实测 7 条命令均通过，多卡模板未在本次打流。V1.7 在单张空闲 NPU 上完成 4KB H2D 时延 20 轮和 D2H UBMEM 带宽 12 轮验证，另用合成数据核对统计边界。V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
 
 ## 获取源码
 
@@ -15,7 +15,7 @@ cd ascend-bench
 
 ## 开始使用
 
-在 Linux 解压后进入 ascend-bench 目录。需要 Bash、Python 3.9+、npu-smi，以及所选测试需要的 ascend-dmi 或 ascend-dmi-ub。推荐先在现有测试环境安装 Excel 导出依赖。
+在 Linux 解压后进入 ascend-bench 目录。需要 Bash、Python 3.9+、npu-smi，以及所选测试需要的 ascend-dmi 或 ascend-dmi-ub。安装下列依赖可使用 YAML 和 Excel。
 
 ```bash
 chmod +x ascend-bench
@@ -26,7 +26,90 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V1.7 性能统计与尖峰分析
+## V1.8 YAML 批量验收
+
+### 从单卡快检开始
+
+在已有测试环境安装依赖。YAML 任务需要 PyYAML 6.x，导出 Excel 需要 openpyxl。普通单项命令仍可不安装这两个包。示例卡号仅作演示，先换成已分配的空闲卡。
+
+```bash
+python3 -m pip install -r requirements.txt
+./ascend-bench templates
+CARD=8
+./ascend-bench run templates/quick.yaml --devices "$CARD" --dry-run
+./ascend-bench run templates/quick.yaml --devices "$CARD"
+```
+
+预览会展开每种命令并显示重复次数、正式命令总数和卡号。执行前整批确认一次，随后按顺序运行，每次预热和实测前仍会检查设备。只能在资源已获分配时使用 --yes 跳过人工确认。预览不占卡，使用 auto 时会读取实时设备状态。
+
+### 预置模板
+
+| 配置 | 默认范围 | 用途 |
+| --- | --- | --- |
+| [quick.yaml](templates/quick.yaml) | 卡 0 | 4KB H2D、D2H 时延各一次 |
+| [hardware.yaml](templates/hardware.yaml) | 卡 0、1 | H2D、D2H、URMA P2P、FP16 和 BF16 算力 |
+| [p2p_matrix.yaml](templates/p2p_matrix.yaml) | 卡 0、1 | 双向 URMA 时延、UBMEM 带宽矩阵 |
+| [stability.yaml](templates/stability.yaml) | 卡 0 | H2D 时延和 D2H 带宽，各预热 2 次、实测 30 次 |
+| [hccl_16p.yaml](templates/hccl_16p.yaml) | 单机全部 16 卡 | AIV 和 CCU 的 4KB AllReduce |
+| [hccl_32p.yaml](templates/hccl_32p.yaml) | 双机全部 32 卡 | 同上。先替换文档地址并核对通信网卡，保留示例地址只能预览 |
+
+硬件验收模板中的 devices 和 pair 需要分别修改。HCCL 模板须满足下文的 MPI、SSH 和整机空闲条件。模板的 PASS 表示命令和数据校验通过，性能是否达标仍需结合基线与验收要求判断。
+
+### 自定义一批测试
+
+将以下内容保存为 single.yaml。两种数据量各测两轮，第二项单独指定一轮，合计 5 条正式命令。
+
+```yaml
+name: 单卡传输验收
+settings:
+  devices: [8]
+  repeat: 2
+  timeout: 300
+  wait: 0
+tests:
+  - name: 主机到设备时延
+    type: h2d
+    metric: latency
+    size: [4KB, 8KB]
+  - name: 设备到主机带宽
+    type: d2h
+    backend: ubmem
+    metric: bw
+    size: 4KB
+    repeat: 1
+```
+
+```bash
+./ascend-bench run single.yaml --dry-run
+./ascend-bench run single.yaml --output results
+```
+
+- 顶层支持 name、settings 和 tests，tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
+- settings 可设 devices、cards、repeat、warmup、timeout、wait。任务内同名项覆盖全局参数。cards 是设备编号范围上限，默认 16。仅适用于 devices 的任务可以用命令行 --devices 覆盖所有选卡设置。批次含 p2p 或 hccl 时不能使用该覆盖选项。
+- h2d 和 d2h 支持 devices、backend、metric、size，flops 使用 devices、precision。p2p 需明确 pair，matrix 需至少两个设备，二者均支持 backend、metric、size。hccl 支持 ranks、hosts、nic、mode、op、size。HCCL 大小用单档或范围，例如 "1KB:1GB"。各字段选项和单项命令一致。
+- 批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者使用完整节点。
+
+### 综合报告与异常处理
+
+执行时会输出 results/batch-时间戳 目录，每项结束后自动更新综合报告。整个目录一起复制即可保留相对子报告链接。
+
+| 文件 | 用途 |
+| --- | --- |
+| report.html | 批次总览、任务状态、性能分布、尖峰明细及子报告链接 |
+| batch.xlsx | 批次汇总、性能分布、尖峰明细三个工作表 |
+| 批次汇总.csv、性能分布.csv、尖峰明细.csv | 可单独导入表格工具，各任务分别统计 |
+| config.json、batch.json | 原 YAML 内容快照、实际设备、计划数量、状态和子目录 |
+| 001-h2d/时间戳 等 | 子任务的参数、原始日志、rows.json、单项报告和续测状态 |
+
+仅重建综合报告时运行以下命令，不会启动测试或改写子任务样本。
+
+```bash
+./ascend-bench batch-report results/batch-实际时间戳
+```
+
+子任务失败、设备检查暂停或人工中断后，批次停止，后续任务显示未执行。原单项的 resume、retry 需指向有 task.json 的子目录，完成后可运行 batch-report 刷新汇总。整批不会自动续跑未执行项目，若要继续请将剩余项目单独保存为新 YAML。少于 10 条成功样本时不判定尖峰。
+
+## 性能统计与尖峰分析
 
 新批次自动使用 MAD 生成统计。每种规格需要至少 10 条成功样本才能判定尖峰。只需离线分析时，直接执行第二组命令，无需安装 NPU 软件。
 
@@ -158,24 +241,25 @@ bash package.sh
 
 ## 打包与分发
 
-在源码目录运行以下命令。打包机需要 Bash 和 Python 3.9+，无需 NPU 或 CANN。脚本先执行离线单元测试，再按文件清单生成 ZIP 并校验，重复运行会更新同名产物。
+在源码目录运行以下命令。打包机需要 Bash、Python 3.9+ 和 PyYAML 6.x，无需 NPU 或 CANN。脚本先执行离线单元测试，再按文件清单生成 ZIP 并校验，重复运行会更新同名产物。
 
 ```bash
+python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v1.7.zip*
+ls dist/Ascend-Bench-v1.8.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.7.zip.sha256
-unzip Ascend-Bench-v1.7.zip
+sha256sum -c Ascend-Bench-v1.8.zip.sha256
+unzip Ascend-Bench-v1.8.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
 ```
 
-包内含源码、启动器、测试、打包脚本和依赖清单。Python 环境、驱动、CANN、Toolbox、MPI 及测试结果需单独准备。离线安装 Excel 依赖时，在与目标 Python 和平台一致的联网环境运行 `python3 -m pip download -r requirements.txt -d wheels`，复制 wheels 目录后运行 `python3 -m pip install --no-index --find-links wheels -r requirements.txt`。
+包内含源码、启动器、测试、打包脚本和依赖清单。Python 环境、驱动、CANN、Toolbox、MPI 及测试结果需单独准备。离线安装 YAML 和 Excel 依赖时，在与目标 Python 和平台一致的联网环境运行 `python3 -m pip download -r requirements.txt -d wheels`，复制 wheels 目录后运行 `python3 -m pip install --no-index --find-links wheels -r requirements.txt`。
 
 ## HCCL 快速开始
 

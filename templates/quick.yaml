@@ -1,0 +1,5 @@
+name: 单卡快速检查
+settings: {devices: [0], repeat: 1, timeout: 120}
+tests:
+  - {type: h2d, metric: latency, size: 4KB}
+  - {type: d2h, metric: latency, size: 4KB}

@@ -1,0 +1,3 @@
+name: 单机 16 卡 HCCL
+tests:
+  - {type: hccl, ranks: 16, mode: [aiv, ccu], op: all_reduce, size: 4KB}

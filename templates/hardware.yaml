@@ -1,0 +1,7 @@
+name: 硬件性能验收
+settings: {devices: [0, 1], warmup: 1, repeat: 3}
+tests:
+  - {type: h2d, metric: latency, size: [4KB, 128KB]}
+  - {type: d2h, backend: ubmem, metric: bw, size: 4KB}
+  - {type: p2p, pair: [0, 1], backend: urma, metric: latency, size: 4KB}
+  - {type: flops, precision: [fp16, bf16]}

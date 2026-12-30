@@ -41,6 +41,20 @@ def matrix(out,rows,topo,threshold):
             for src in ids:
                 w.writerow([*key,src]+[mean(values[src,d]) if (src,d) in values else '' for d in ids])
 
+def build_jobs(a,plan):
+    collective=a.kind=='hccl'
+    if collective: jobs=hccl.plan(a)
+    elif a.kind=='matrix':
+        if not a.devices: raise ValueError('matrix 需要 --devices 8,9,10 或 auto')
+        cards=a.devices.split(',')
+        if len(set(cards))!=len(cards) or len(cards)<2: raise ValueError('至少两个不同设备')
+        from argparse import Namespace
+        jobs=[]
+        for pair in permutations(cards,2):
+            jobs.extend(plan(Namespace(**{**vars(a),'kind':'p2p','pair':','.join(pair)})))
+    else: jobs=plan(a)
+    return jobs
+
 def run(a,plan,parse,report):
     mode=a.kind
     previous=mode in ('resume','retry','status')
@@ -74,16 +88,7 @@ def run(a,plan,parse,report):
             if a.devices=='auto': a.devices=','.join(free)
     if a.warmup<0 or a.wait<0: raise ValueError('预热和等待秒数不能为负')
     collective=a.kind=='hccl'
-    if collective: jobs=hccl.plan(a)
-    elif a.kind=='matrix':
-        if not a.devices: raise ValueError('matrix 需要 --devices 8,9,10 或 auto')
-        cards=a.devices.split(',')
-        if len(set(cards))!=len(cards) or len(cards)<2: raise ValueError('至少两个不同设备')
-        from argparse import Namespace
-        jobs=[]
-        for pair in permutations(cards,2):
-            jobs.extend(plan(Namespace(**{**vars(a),'kind':'p2p','pair':','.join(pair)})))
-    else: jobs=plan(a)
+    jobs=build_jobs(a,plan)
     if previous and json.loads(json.dumps(jobs))!=json.loads((out/'plan.json').read_text())[1]:
         raise ValueError('计划变化，禁止混用不同版本')
     total=len(jobs)*a.repeat
