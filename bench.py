@@ -248,7 +248,7 @@ def report(out,rows,method='mad',source=None):
     book.save(out/'benchmark.xlsx')
 
 def parser_for_tests():
-    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='批量测试：run 配置.yaml [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 批量测试：run 配置.yaml [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
@@ -273,6 +273,9 @@ def parser_for_tests():
 
 def main():
     import insights
+    if sys.argv[1:2]==['web']:
+        import webapp
+        return webapp.cli(sys.argv[2:])
     if sys.argv[1:2]==['analyze']:
         parser=argparse.ArgumentParser(prog='ascend-bench analyze')
         parser.add_argument('source',type=Path)

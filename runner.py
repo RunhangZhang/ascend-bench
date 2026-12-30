@@ -55,6 +55,29 @@ def build_jobs(a,plan):
     else: jobs=plan(a)
     return jobs
 
+def checkpoint(ids):
+    control=os.getenv('ASCEND_BENCH_CONTROL')
+    if not control:
+        return
+    if not set(ids)<=set(os.getenv('ASCEND_BENCH_SCOPE','').split(',')):
+        raise ValueError('实际选卡超出已确认范围')
+    path=Path(control)
+    marker=path.with_name('paused')
+    while path.exists():
+        action=path.read_text()
+        if action=='pause':
+            if not marker.exists():
+                print('已暂停，等待继续',flush=True)
+                marker.touch()
+            time.sleep(.25)
+            continue
+        marker.unlink(missing_ok=True)
+        if action=='stop':
+            print('收到停止请求，不再启动后续命令',flush=True)
+            raise KeyboardInterrupt
+        break
+
+
 def run(a,plan,parse,report):
     mode=a.kind
     previous=mode in ('resume','retry','status')
@@ -103,6 +126,7 @@ def run(a,plan,parse,report):
         for i in indices: print(i+1,shlex.join(job(i)[5]))
     preview(todo if dry else todo[:3])
     if dry: return
+    checkpoint({d for i in todo for d in job(i)[6]})
     for tool in {job(i)[5][0] for i in todo}|{'npu-smi'}:
         if not shutil.which(tool): raise ValueError('缺少 '+tool)
     if collective:
@@ -139,6 +163,7 @@ def run(a,plan,parse,report):
             for n in range(a.warmup if index not in warmed else 0,-1,-1):
                 deadline=time.monotonic()+a.wait
                 while True:
+                    checkpoint(ids)
                     unknown=hccl.check(a,job(i),idle) if collective else set(ids)-idle(snapshot())
                     if not unknown: break
                     if time.monotonic()>=deadline:

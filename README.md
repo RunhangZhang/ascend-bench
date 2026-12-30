@@ -1,8 +1,8 @@
-# Ascend Bench V1.9
+# Ascend Bench V2.0
 
-用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
+**验证范围**　V2.0 在 Linux 测试机通过 HTTP 验证单卡 H2D 两批共 6 轮、暂停与继续、授权卡组限制、历史报告及基线对比，7 套 YAML 模板完成命令预览。浏览器交互使用模拟设备验证。V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
 
 ## 获取源码
 
@@ -26,7 +26,53 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V1.9 HCCL 小卡组与模式对比
+## V2.0 Web 测试平台
+
+Web、Shell 菜单和 YAML 使用同一套测试计划、选卡检查和统计逻辑。Web 服务使用 Python 标准库，前端资源随包提供，无需 Node.js、前端构建或外网。提交测试需要 PyYAML，Excel 导出需要 openpyxl。
+
+![Web 测试中心，使用模拟设备演示](https://raw.githubusercontent.com/RunhangZhang/ascend-bench/v2.0/docs/web-preview.png)
+
+### 1. 在测试机启动
+
+进入工具目录，为当前用户准备独立、可信的结果目录。在共享机器上请使用有相应设备权限的普通用户。首次可以仅浏览设备、预览配置和查看报告。
+
+```bash
+./ascend-bench web --port 8080 --results ./results
+```
+
+需要执行测试时，按 Ctrl+C 退出上一个服务，核对资源分配和占卡状态后，显式授权本次使用的物理卡。下例仅允许使用 8 号卡，请替换为实际获准的设备。
+
+```bash
+./ascend-bench web --port 8080 --allow-devices 8 --results ./results
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| --port | 默认 8080，设为 0 时由系统选择可用端口，以启动输出为准 |
+| --allow-devices | 允许执行测试的物理卡号，逗号分隔，例如 8,9。默认不允许启动设备测试 |
+| --results | 历史报告和新任务的根目录，默认当前工作目录下的 results |
+| --peer | 双机 HCCL 的唯一许可对端 IPv4，默认不允许启动双机任务。还需授权全部 16 张卡并满足下文双机条件 |
+
+### 2. 在本机浏览器访问
+
+服务只监听测试机的 127.0.0.1。浏览器也在测试机上时，打开终端显示的地址即可。远程使用时，在自己的电脑上另开终端，把以下用户名、测试机地址及端口替换为实际值。
+
+```bash
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@server
+```
+
+保持 SSH 连接，打开 [本地控制台](http://127.0.0.1:18080/) 并输入测试机终端显示的访问码。不要共享启动日志、访问码或浏览器 Cookie。服务重启后重新登录。此工具面向单个可信操作者，不提供多租户权限隔离，不要将服务暴露到公网。未指定卡号时仍可生成离线对比文件。结果目录中的报告可能包含机器信息，避免指向多人共写的目录。
+
+### 3. 执行、监控和复核
+
+1. 在「测试中心」查看健康、占用和授权状态。点击可用卡片，配置 H2D、D2H、P2P、矩阵、算力或单机 HCCL。也可以切换至「YAML 模板」，导入、编辑或下载配置。网页执行需明确指定卡号，auto 仍可用于原有 Shell 和命令行 YAML 工作流。
+2. 点击「预览执行计划」，核对实际卡号、数据量、命令和重复次数。每项最多展示前 50 种命令。确认已获使用权后点击「开始测试」。预览 5 分钟有效，新预览会替换旧票据，配置变更需重新预览。授权列表不会预约或锁定卡。启动前和每条命令前都会再次检查设备，设备状态异常或不明时不发起该次打流。
+3. 在「任务与日志」查看本次服务最近一次网页任务的进度及最后约 32 KiB 的控制台日志。进度按结束的正式命令计数。每个服务同时只运行一个网页任务。暂停、继续和停止只控制本服务发起的任务，暂停与停止在命令间生效，不强制中断正在执行的底层程序。关闭浏览器不会停止任务。停止后保留已完成的数据，不会自动补跑剩余项。
+4. 在「历史报告」按日期或路径筛选，打开综合报告和单项报告，下载 Excel、CSV。已有 Shell 测试放在同一结果根目录也可浏览。网页任务的目录为 `results/web-时间戳/`，含 suite.yaml、web.json、console.log 和各批次子目录。复制报告时保留完整目录。
+5. 在「基线对比」选择两份含 rows.json 的单项报告，将成功的历史批次作为基线。默认变化阈值为 5%，结果写入 `compare-时间戳/`。请确认比较规格、设备和环境一致。原有命令行 baseline、compare 及离线 analyze 仍可独立使用。
+6. 用完后在服务终端按 Ctrl+C，等待当前命令结束并退出。不要使用针对全部 MPI 或测试进程的清理命令。
+
+## HCCL 小卡组与模式对比
 
 单机可选择 2、4、8 或 16 卡，双机为 32 卡。2、4、8 卡要求明确列出本机物理卡号，数量与 ranks 一致，在 0–15 中升序选择，不可重复。16 卡和 32 卡沿用整机模式，省略 devices。HCCL 不使用自动选卡。
 
@@ -293,14 +339,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v1.9.zip*
+ls dist/Ascend-Bench-v2.0.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.9.zip.sha256
-unzip Ascend-Bench-v1.9.zip
+sha256sum -c Ascend-Bench-v2.0.zip.sha256
+unzip Ascend-Bench-v2.0.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run

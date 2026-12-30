@@ -1,0 +1,357 @@
+"""Loopback-only UI for a trusted, user-owned Ascend Bench workspace."""
+import argparse
+import ipaddress
+import json
+import math
+import os
+import re
+import secrets
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import batch
+import bench
+import diagnostics
+import insights
+import runner
+from version import VERSION
+
+BASE = Path(__file__).resolve().parent
+STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
+          '/app.css': ('app.css','text/css')}
+REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
+DOWNLOADS = {'batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+             '批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
+MODES = {'pause':'pause','resume':'run','stop':'stop'}
+
+
+def cardset(value):
+    if not value:
+        return set()
+    parts = value.split(',')
+    if len(parts)!=len(set(parts)) or not set(parts)<=set(map(str,range(16))):
+        raise ValueError('授权卡号需为 0–15，逗号分隔且不能重复')
+    return set(parts)
+
+
+def stamp():
+    return datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+
+
+def existing(root, name):
+    if not isinstance(name,str) or not name or name.startswith('/') or '..' in Path(name).parts:
+        raise ValueError('文件路径无效')
+    path = root/name
+    if path.resolve()!=path or not path.is_file():
+        raise ValueError('结果文件不存在或不是普通文件')
+    return path
+
+
+class Platform:
+    def __init__(self,root,allowed,peer=None):
+        self.root = root.resolve()
+        self.allowed = allowed
+        self.peer = peer
+        self.lock = threading.RLock()
+        self.child = self.folder = self.preview = None
+        self.token = secrets.token_urlsafe(32)
+        self.session = secrets.token_urlsafe(32)
+        self.templates = {p.stem:p.read_text() for p in sorted(batch.TEMPLATES.glob('*.yaml'))}
+        self.monitor_lock = threading.Lock()
+        self.cache = (0, {})
+        self.closed = False
+
+    def monitor(self):
+        with self.monitor_lock:
+            if time.monotonic()-self.cache[0]<4 and self.cache[1]:
+                return self.cache[1]
+            try:
+                text = runner.snapshot()
+                free = runner.idle(text)
+                cards = [{'id':label.split()[-1], 'state':desc, 'status':level,
+                          'idle':label.split()[-1] in free, 'allowed':label.split()[-1] in self.allowed}
+                         for level,label,desc in diagnostics.devices(text)]
+                error = '' if cards else '无法识别设备表，禁止启动测试'
+            except (ValueError,OSError,subprocess.TimeoutExpired) as e:
+                cards,error = [],str(e)
+            data = dict(cards=cards,error=error,updated=datetime.now().strftime('%H:%M:%S'))
+            self.cache = (time.monotonic(),data)
+            return data
+
+    def plan(self, text):
+        if not isinstance(text,str) or not text.strip() or len(text.encode())>262144:
+            raise ValueError('请输入不超过 256 KiB 的配置')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'test.yaml'
+            path.write_text(text)
+            cfg = batch.load_config(path)
+        if isinstance(cfg,dict) and isinstance(cfg.get('tests'),list):
+            for item in [cfg.get('settings',{}),*cfg['tests']]:
+                if not isinstance(item,dict):
+                    continue
+                if 'cards' in item and (type(item['cards']) is not int or not 1<=item['cards']<=16):
+                    raise ValueError('网页只允许每机 1 至 16 卡')
+                for key in ('devices','pair'):
+                    if key in item:
+                        selection=batch.option(key,item[key])
+                        if selection=='auto':
+                            raise ValueError('网页执行需固定具体卡号，请将 auto 改为设备列表')
+                        cardset(selection)
+        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),bench)
+        commands,ids,issues = [],set(),[]
+        total = 0
+        for a,jobs,row in tasks:
+            if a.kind=='hccl' and a.ranks==32:
+                if not self.peer or a.hosts.split(',')[1]!=self.peer:
+                    issues.append('双机任务需要服务启动时明确指定 --peer 对端 IP')
+            for job in jobs:
+                ids.update(job[6])
+            total += row['planned']
+            commands.append(f"{row['name']} · 预热 {a.warmup} · 重复 {a.repeat}")
+            commands.extend(shlex.join(j[5]) for j in jobs[:50])
+            if len(jobs)>50:
+                commands.append(f'仅展示前 50 种，共 {len(jobs)} 种命令')
+        if not ids<=self.allowed:
+            issues.append('超出本服务授权卡组，请核对 --allow-devices')
+        return dict(name=name,devices=sorted(ids,key=int),total=total,commands='\n'.join(commands),
+                    issues=issues, tasks=len(tasks))
+
+    def prepare(self, text):
+        plan = self.plan(text)
+        with self.lock:
+            key = secrets.token_urlsafe(18)
+            self.preview = (key,time.monotonic(),text,plan)
+            return dict(plan, ticket=key)
+
+    def start(self, data):
+        with self.lock:
+            if self.closed or (self.child and self.child.poll() is None):
+                raise ValueError('已有任务执行中或服务正在退出')
+            if data.get('confirm') is not True or not self.preview or data.get('ticket')!=self.preview[0]:
+                raise ValueError('请先预览并明确确认使用权')
+            _,created,text,plan = self.preview
+            self.preview = None
+            if time.monotonic()-created>300 or plan!=self.plan(text):
+                raise ValueError('预览已过期或配置已变化，请重新预览')
+            if plan['issues']:
+                raise ValueError(' / '.join(plan['issues']))
+            if not set(plan['devices'])<=runner.idle(runner.snapshot()):
+                raise ValueError('目标卡占用、异常或状态不明，未启动')
+            folder = self.root/('web-'+stamp())
+            folder.mkdir(mode=0o700,parents=True)
+            cfg = folder/'suite.yaml'
+            cfg.write_text(text)
+            runner.save(folder/'web.json',plan)
+            env = dict(os.environ, ASCEND_BENCH_CONTROL=str(folder/'control'),
+                       ASCEND_BENCH_SCOPE=','.join(plan['devices']))
+            with (folder/'console.log').open('wb') as log:
+                self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),'run',str(cfg),
+                                               '--yes','--output',str(folder)],stdout=log,stderr=subprocess.STDOUT,
+                                              stdin=subprocess.DEVNULL,env=env,start_new_session=True)
+            self.folder = folder
+            return self.status()
+
+    def control(self, action, job_id):
+        with self.lock:
+            if not self.child or self.child.poll() is not None or self.folder.name!=job_id:
+                raise ValueError('当前任务不存在')
+            ctrl = self.folder/'control'
+            if ctrl.exists() and ctrl.read_text()=='stop':
+                raise ValueError('任务正在停止')
+            tmp = ctrl.with_suffix('.tmp')
+            tmp.write_text(MODES[action])
+            tmp.replace(ctrl)
+            return self.status()
+
+    def status(self):
+        with self.lock:
+            if not self.child:
+                return {'state':'空闲','active':False,'log':''}
+            folder = self.folder
+            rc = self.child.poll()
+            ctrl = folder/'control'
+            action = ctrl.read_text() if ctrl.exists() else 'run'
+            if rc is None:
+                state = {'run':'运行中','pause':'已暂停' if (folder/'paused').exists() else '等待暂停',
+                         'stop':'等待停止'}[action]
+            else:
+                state = {0:'完成',2:'设备不可用',130:'已停止'}.get(rc,'失败')
+            with (folder/'console.log').open('rb') as f:
+                f.seek(max(0,os.fstat(f.fileno()).st_size-32000))
+                log = f.read().decode(errors='replace')
+            plan = insights.read(folder/'web.json')
+            done = sum(1 for _ in folder.glob('batch-*/*/*/state/*.json'))
+            return dict(state=state,active=rc is None,id=folder.name,log=log,rc=rc,
+                        done=done,total=plan['total'],name=plan['name'],devices=plan['devices'])
+
+    def history(self):
+        results=[]
+        for p in self.root.rglob('*.html'):
+            if p.name not in REPORTS or p.resolve()!=p or not p.is_file():
+                continue
+            rel = str(p.relative_to(self.root))
+            results.append(dict(path=rel, time=p.stat().st_mtime,
+                                rows=p.name=='report.html' and (p.parent/'rows.json').is_file(),
+                                files=[str(q.relative_to(self.root)) for q in sorted(p.parent.iterdir())
+                                       if q.name in DOWNLOADS and q.is_file()]))
+        return sorted(results,key=lambda item:-item['time'])
+
+    def compare(self,data):
+        def read(key):
+            report = existing(self.root,data.get(key))
+            if report.name!='report.html':
+                raise ValueError('仅支持有原始数据的单项报告')
+            existing(self.root,str(report.relative_to(self.root).with_name('rows.json')))
+            for name in ('environment.txt','task.json','plan.json'):
+                if (report.parent/name).is_symlink():
+                    raise ValueError('不读取链接')
+            return insights.load(report.parent)
+        base,current = read('base'),read('current')
+        threshold = float(data.get('threshold',5))
+        if not math.isfinite(threshold) or threshold<0:
+            raise ValueError('请输入非负阈值')
+        if not insights.aggregate(base)[0] or insights.counts(base)[1] or insights.counts(base)[2] not in (0,'未知'):
+            raise ValueError('请选择完整成功的基线')
+        dest = self.root/('compare-'+stamp())
+        dest.mkdir(parents=True,mode=0o700)
+        insights.page(dest,current,base,threshold)
+        return {'path':dest.name+'/comparison.html'}
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self.child and self.child.poll() is None:
+                try:
+                    self.control('stop',self.folder.name)
+                except ValueError:
+                    pass
+        if self.child:
+            self.child.wait()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def respond(self,data,kind='application/json',code=200,headers=None):
+        if not isinstance(data,bytes):
+            data=json.dumps(data,ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header('Content-Type',kind)
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('X-Frame-Options','DENY')
+        self.send_header('Referrer-Policy','no-referrer')
+        for k,v in (headers or {}).items():
+            self.send_header(k,v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def dispatch(self,post):
+        app = self.server.app
+        host = self.headers.get('Host','')
+        if not re.fullmatch(r'(?:127\.0\.0\.1|localhost)(?::\d+)?',host):
+            return self.respond({'error':'仅限本机地址'},code=403)
+        url = unquote(urlsplit(self.path).path)
+        if not post and url in STATIC:
+            file,kind=STATIC[url]
+            return self.respond((BASE/'web'/file).read_bytes(),kind+'; charset=utf-8',
+                                headers={'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"})
+        if post:
+            if self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get_content_type()!='application/json':
+                return self.respond({'error':'请求来源或类型错误'},code=403)
+            size = int(self.headers.get('Content-Length','0'))
+            if not 0<size<=524288:
+                raise ValueError('无效请求长度')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):
+                raise ValueError('需要 JSON 对象')
+            if url=='/api/login':
+                if not secrets.compare_digest(str(data.get('token','')).encode(),app.token.encode()):
+                    return self.respond({'error':'访问码错误'},code=401)
+                return self.respond({'ok':True}, headers={'Set-Cookie':f'{self.server.cookie}={app.session}; Path=/; HttpOnly; SameSite=Lax'})
+        cookie = SimpleCookie(self.headers.get('Cookie','')).get(self.server.cookie)
+        if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
+            return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
+        if post:
+            if url=='/api/preview':
+                return self.respond(app.prepare(data.get('yaml')))
+            if url=='/api/start':
+                return self.respond(app.start(data))
+            if url=='/api/compare':
+                return self.respond(app.compare(data))
+            if url=='/api/control' and data.get('action') in MODES:
+                return self.respond(app.control(data['action'],data.get('id')))
+        elif url=='/api/info':
+            return self.respond(dict(version=VERSION,allowed=sorted(app.allowed,key=int),templates=app.templates))
+        elif url=='/api/devices':
+            return self.respond(app.monitor())
+        elif url=='/api/status':
+            return self.respond(app.status())
+        elif url=='/api/history':
+            return self.respond(app.history())
+        elif url.startswith('/files/'):
+            path = existing(app.root,url[7:])
+            if path.name in REPORTS:
+                return self.respond(path.read_bytes(),'text/html; charset=utf-8',headers={
+                    'Content-Security-Policy':"sandbox allow-scripts allow-downloads; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"})
+            if path.name in DOWNLOADS:
+                return self.respond(path.read_bytes(),'application/octet-stream',headers={'Content-Disposition':'attachment'})
+        self.respond({'error':'未找到'},code=404)
+
+    def handle_api(self,post):
+        try:
+            self.dispatch(post)
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+        except (OSError,ValueError,TypeError,KeyError,subprocess.TimeoutExpired) as exc:
+            self.respond({'error':str(exc)},code=400)
+
+    def do_GET(self):
+        self.handle_api(False)
+
+    def do_POST(self):
+        self.handle_api(True)
+
+
+def server(app,port):
+    httpd = ThreadingHTTPServer(('127.0.0.1',port),Handler)
+    httpd.app = app
+    httpd.cookie = 'ascend_'+str(httpd.server_port)
+    return httpd
+
+
+def cli(argv):
+    parser=argparse.ArgumentParser(prog='ascend-bench web')
+    parser.add_argument('--port',type=int,default=8080)
+    parser.add_argument('--results',type=Path,default=Path('results'))
+    parser.add_argument('--allow-devices',default='')
+    parser.add_argument('--peer',type=ipaddress.IPv4Address)
+    args=parser.parse_args(argv)
+    if not 0<=args.port<=65535:
+        parser.error('端口无效')
+    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None)
+    with server(platform,args.port) as httpd:
+        print(f'Ascend Bench {VERSION}  http://127.0.0.1:{httpd.server_port}/',flush=True)
+        print('访问码',platform.token,flush=True)
+        print('授权卡号',args.allow_devices or '只读预览',flush=True)
+        def terminate(*_):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM,terminate)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print('等待当前命令结束…',flush=True)
+        finally:
+            platform.close()
