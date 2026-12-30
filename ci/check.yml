@@ -1,0 +1,36 @@
+name: Offline tests and package
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: matrix.python == '3.12'
+        run: python3 -m pip install -r requirements.txt
+      - run: bash package.sh
+      - name: Verify extracted package
+        run: |
+          cd dist
+          sha256sum -c *.sha256
+          unzip -q '*.zip'
+          cd ascend-bench
+          ./ascend-bench --version
+          python3 -m unittest
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: ascend-bench
+          path: dist/*.zip*
