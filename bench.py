@@ -1,0 +1,289 @@
+import argparse, csv, json, math, os, re, shlex, shutil, socket, statistics, subprocess, sys
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+
+SMALL=[512<<i for i in range(9)]
+BIG=[1024*i for i in [1,4,16,64,256,512,1024,4096,8192,16384,32768]]
+UB_P2P_BW=SMALL  # ascend-dmi-ub p2p 带宽仅支持 512B~128KB（实测 262144 报 size out of range）
+TOPO=['0','0,1','0,2','0,1,2,3','0,2,4,6','0,1,6,7','0,1,2,3,4,5,6,7','0,2,4,6,8,10,12,14']
+PREC='fp16 bf16 fp32 hf32 int8 hif8 mxfp4 fp8 mxfp8'.split()
+KINDS=['p2p','h2d','d2h','flops']
+TESTS=[('p2p',b,m) for b in ['ubmem','urma'] for m in ['bw','latency']]
+for direction in ['h2d','d2h']:
+    TESTS += [(direction,'ubmem','bw'),(direction,'acl','bw'),(direction,'default','latency')]
+TESTS.append(('flops','compute','flops'))
+
+def size(v):
+    m=re.fullmatch(r'([1-9]\d*)([km]?)(?:i?b)?',v.lower())
+    if not m: raise ValueError('数据量示例 512B,4KB,1MB')
+    return int(m[1])*{'':1,'k':1024,'m':1048576}[m[2]]
+
+def pretty(n):
+    return str(n//1048576)+'MB' if n%1048576==0 else str(n//1024)+'KB' if n%1024==0 else str(n)+'B'
+
+def choose(title,values,custom=False):
+    while True:
+        print('\n'+title)
+        print('  '.join(f'[{i}] {v}' for i,v in enumerate(values,1)))
+        s=input('[A] 本层全测  [B] 返回  [Q] 退出  '+('[C] 自定义  ' if custom else '')+'> ').strip().lower()
+        if s=='q': sys.exit()
+        if s=='b': return None
+        if s=='a': return 'all'
+        if title=='测试类型' and (',' in s or '-' in s):
+            print('主菜单请单选或使用 A'); continue
+        if ('方式' in title or '指标' in title or '设备组' in title or '目的卡' in title) and (',' in s or '-' in s):
+            print('此层请单选或全测'); continue
+        if s=='c' and custom: return input('输入自定义值 > ').strip()
+        if s.isdigit() and 1<=int(s)<=len(values): return values[int(s)-1]
+        if ',' in s or '-' in s:
+            ids=[]
+            for piece in s.split(','):
+                if not re.fullmatch(r'\d+(-\d+)?',piece): break
+                n=list(map(int,piece.split('-')))
+                if not 1<=n[0]<=n[-1]<=len(values): break
+                ids.extend(range(n[0]-1,n[-1]))
+            else: return ','.join(values[i] for i in dict.fromkeys(ids))
+        print('请输入有效编号')
+
+def menu(a):
+    stages=[('kind','测试类型',KINDS+['matrix','hccl'])]
+    i=0
+    while i<len(stages):
+        key,title,opts=stages[i]
+        if key=='metric' and len(opts)==1:
+            v=opts[0]
+        else:
+            v=choose(title,opts,key in ['size','devices','pair'])
+        if v is None:
+            if i==0: continue
+            i-=1
+            if stages[i][0]=='metric' and len(stages[i][2])==1: i-=1
+            continue
+        if key=='kind':
+            a.backend=a.metric=a.size=a.precision='all'
+            a.devices=None
+            a.pair='2,3'
+            stages=stages[:1]
+            if v=='hccl':
+                import hccl
+                return hccl.menu(a,choose)
+            if v=='matrix':
+                a.kind='matrix'
+                a.devices=input('矩阵设备 ID 如 8,9,10 或 auto > ').strip()
+                a.size=input('共同数据量 512B~128KB，回车默认 4KB，全部输入 all > ').strip() or '4KB'
+                return
+            if v=='flops':
+                stages += [('precision','精度',PREC),('devices','设备 ID',list(map(str,range(a.cards))))]
+            elif v in KINDS:
+                stages += [('backend','方式（H2D/D2H 的 ubmem、acl 测带宽，default 测时延）', ['ubmem','urma'] if v=='p2p' else ['ubmem','acl','default'])]
+        elif key=='backend':
+            a.metric=a.size='all'; a.devices=None; a.pair='2,3'
+            stages=stages[:2]
+            if v!='all':
+                stages.append(('metric','指标',list(dict.fromkeys(m for k,b,m in TESTS if k==a.kind and b in v.split(',')))))
+        elif key=='metric':
+            a.size='all'; a.devices=None; a.pair='2,3'
+            stages=stages[:3]
+            if v!='all':
+                if a.kind=='p2p': stages.append(('pair','源卡,目的卡（自定义如 0,8，全测用默认卡对）',['2,3','auto']))
+                elif v=='latency': stages.append(('devices','时延设备 ID（可多选，逐卡执行）',list(map(str,range(a.cards)))))
+                elif a.backend=='acl': stages.append(('devices','ACL 阶梯设备 ID（逐卡执行，可多选）',list(map(str,range(a.cards)))))
+                else: stages.append(('devices','设备组（自定义如 0,2,4；多组用分号分隔）',topologies(a)))
+        elif key in ('devices','pair'):
+            a.size='all'; stages=stages[:i+1]
+            if key=='pair' and v=='all': a.pair='2,3'; break
+            if a.kind!='flops' and not ('acl' in a.backend and 'bw' in a.metric):
+                sizes=(UB_P2P_BW if a.backend=='ubmem' else BIG) if a.kind=='p2p' and a.metric=='bw' else SMALL
+                stages.append(('size','数据量，可多选 1,3 或 1-4',[pretty(x) for x in sizes]))
+        elif key=='precision':
+            a.devices=None
+            stages=stages[:2]+[('devices','设备 ID',list(map(str,range(a.cards))))]
+        if v=='all' and key=='devices': a.size='all'
+        setattr(a,key,v)
+        if v=='all': break
+        i+=1
+
+def topologies(a):
+    return [v for v in TOPO if max(map(int,v.split(',')))<a.cards]
+
+def plan(a):
+    jobs=[]
+    def match(k,x): return x=='all' or k in x.split(',')
+    for k,b,m in TESTS:
+        if not (match(k,a.kind) and match(b,a.backend) and match(m,a.metric)): continue
+        exe='ascend-dmi-ub' if b=='ubmem' else 'ascend-dmi'
+        if k=='p2p': groups=[a.pair]
+        elif m=='latency': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else list(dict.fromkeys(re.split('[,;]',a.devices)))
+        elif k=='flops': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else a.devices.split(',')
+        elif b=='acl' and m=='bw':
+            raw=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
+            groups=list(dict.fromkeys(d for g in raw for d in g.split(',')))
+        else: groups=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
+        if m=='flops': sizes=PREC if a.precision=='all' else a.precision.split(',')
+        elif b=='acl' and m=='bw':
+            if a.size!='all': raise ValueError('ACL 阶梯带宽由工具自动生成档位，请用 --size all')
+            sizes=['ladder']
+        elif a.size!='all': sizes=list(dict.fromkeys(map(size,a.size.split(','))))
+        elif k=='p2p' and m=='bw':
+            sizes=UB_P2P_BW if b=='ubmem' else BIG
+        else: sizes=SMALL
+        if a.kind in ['p2p'] and b=='ubmem' and m=='bw' and any(not 512<=z<=131072 for z in sizes):
+            raise ValueError('ascend-dmi-ub p2p 带宽只允许 512B~128KB')
+        for g in groups:
+            ids=g.split(',')
+            if not all(x.isdigit() and 0<=int(x)<a.cards for x in ids) or len(set(map(int,ids)))!=len(ids): raise ValueError('设备编号重复或越界 '+g)
+            if k=='p2p' and len(ids)!=2: raise ValueError('需要两个不同设备 ID')
+            for z in sizes:
+                if m=='flops':
+                    if z not in PREC: raise ValueError('精度无效')
+                    cmd=[exe,'-f','-t',z,'-d',g,'-fmt','json','-q']
+                else:
+                    cmd=[exe,'--bw' if m=='bw' else '-l','-t',k]
+                    if k=='p2p': cmd+=['--ds',ids[0],'--dd',ids[1]]
+                    else: cmd+=['-d',g]
+                    if z!='ladder': cmd+=['-s',str(z)]
+                    if b=='ubmem' and m=='bw': cmd+=['--ms','UBMemory']
+                    if b=='urma' and m=='latency': cmd+=['--ms','URMA']
+                    if m=='latency' and not 512<=z<=131072: raise ValueError('时延只允许 512B~128KB')
+                    if k=='p2p' or m=='latency': cmd+=['--fmt' if k!='p2p' else '-fmt','json']
+                    cmd+=['-q']
+                devs=[ids[0],ids[1]] if k=='p2p' else g.split(',')
+                jobs.append((k,b,m,g,z,cmd,devs))
+    if not jobs: raise ValueError('没有匹配的测试组合')
+    return jobs
+
+def parse(job,text):
+    k,b,m,g,z=job[:5]
+    rows=[]
+    if m=='flops':
+        want=('tops_int8' if z=='int8' else 'tflops_'+z)
+        def fields(o):
+            if isinstance(o,dict):
+                for key,val in o.items():
+                    if re.search('tflops|tops',key,re.I) and isinstance(val,(int,float,str)):
+                        yield (key.lower(),float(val))
+                    yield from fields(val)
+            elif isinstance(o,list):
+                for item in o: yield from fields(item)
+        found=list(fields(json.loads(text)))
+        hit=[v for k2,v in found if k2==want] or [v for k2,v in found if 'tflops' in k2 or 'tops' in k2]
+        if not hit: raise ValueError('未找到算力字段 '+want)
+        rows=[(g,z,'算力',hit[0],'TOPS' if 'tops' in want else 'TFLOPS')]
+    elif m=='latency':
+        obj=json.loads(text)
+        entries=obj.get('Latency',obj.get('latency',[])) if isinstance(obj,dict) else obj
+        if isinstance(entries,dict): entries=[entries]
+        for entry in entries:
+            if 'size' in entry and int(str(entry['size']).split()[0])!=z: raise ValueError('返回大小不匹配')
+            val,unit=entry['latency'].split()
+            rows.append((g,z,'时延',float(val)*{'ns':1,'us':1000,'µs':1000,'ms':1e6}[unit],'ns'))
+        if len(rows)!=1: raise ValueError('时延记录不唯一')
+    elif k=='p2p':
+        for item in json.loads(text)['bandwidths']:
+            name=item['type'].split()[0].lower()
+            if name not in ['unidirectional','bidirectional']: continue
+            val,u=item['results'][0]['bandwidth'].split()
+            if u!='GB/s': raise ValueError(u)
+            rows.append((g,z,'单向' if name=='unidirectional' else '双向',float(val),u))
+        if len(set(r[2] for r in rows))!=2: raise ValueError('缺少单向或双向带宽')
+    else:
+        dev=g if ',' not in g else None
+        for line in text.splitlines():
+            a=line.split()
+            match=re.match(r'\s*Device\s+(\d+):',line)
+            if match: dev=match[1]
+            if len(a)<4 or not a[0].isdigit() or not a[1].isdigit(): continue
+            if b=='ubmem': rows.append((a[0],z,'带宽',float(a[3]),'GB/s'))
+            elif dev is not None: rows.append((dev,int(a[0]),'带宽',float(a[2]),'GB/s'))
+        if set(r[0] for r in rows)!=set(g.split(',')): raise ValueError('设备结果不全，检查原始日志或改用单卡')
+    if not rows or any(not math.isfinite(r[3]) or r[3]<=0 for r in rows): raise ValueError('无有效结果')
+    return rows
+
+def report(out,rows):
+    import insights
+    insights.page(out,insights.load(out,rows))
+    head=['序号','轮次','测试','方式','指标','设备组','设备或卡对','字节或精度','方向/项目','值','单位','状态','原因','原始日志']
+    groups=defaultdict(list)
+    for r in rows:
+        if r[11]=='PASS': groups[tuple(r[2:9]+[r[10]])].append(r[9])
+    stats=[list(key)+[len(v),statistics.mean(v),min(v),max(v)] for key,v in groups.items()]
+    tables={'统计':[head[2:9]+['单位','成功次数','平均','最小','最大']]+stats,'明细':[head]+rows}
+    totals=defaultdict(list)
+    for r in rows:
+        if r[2]=='flops': totals[r[1],r[7]].append(r)
+    if totals:
+        tab=[['轮次','精度','成功数','计划数','单位','有效卡合计','有效卡均值']]
+        for (iteration,prec),items in totals.items():
+            valid=[r for r in items if r[11]=='PASS']
+            for unit in sorted({r[10] for r in valid} or {''}):
+                values=[r[9] for r in valid if r[10]==unit]
+                tab.append([iteration,prec,len(values),len(items),unit,sum(values) if values else None,statistics.mean(values) if values else None])
+        tables['算力汇总']=tab
+    for name,data in tables.items():
+        with (out/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as f:
+            csv.writer(f).writerows(data)
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font,PatternFill
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        print('已保存 CSV；如需 Excel 请安装 openpyxl 后使用 --report 目录')
+        return
+    book=Workbook()
+    book.remove(book.active)
+    for name,data in tables.items():
+        sheet=book.create_sheet(name)
+        for row in data: sheet.append(row)
+        for cell in sheet[1]:
+            cell.font=Font(bold=True,color='FFFFFF')
+            cell.fill=PatternFill('solid',fgColor='16445A')
+        sheet.freeze_panes='D2'
+        sheet.auto_filter.ref=sheet.dimensions
+        for j in range(1,len(data[0])+1):
+            sheet.column_dimensions[get_column_letter(j)].width=40 if j in [4,6,13] else 17
+    book.save(out/'benchmark.xlsx')
+
+def main():
+    import insights
+    if sys.argv[1:2] in (['baseline'],['compare'],['report']):
+        return insights.cli(sys.argv[1:])
+    p=argparse.ArgumentParser(description='Ascend Bench 1.5 · 不带测试类型进入菜单',epilog='离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
+    for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
+    p.add_argument('--pair',default='2,3')
+    p.add_argument('--devices')
+    p.add_argument('--cards',type=int,default=16)
+    p.add_argument('--repeat',type=int,default=1)
+    p.add_argument('--timeout',type=int,default=300)
+    p.add_argument('--dry-run',action='store_true')
+    p.add_argument('--yes',action='store_true')
+    p.add_argument('--output',default='results')
+    p.add_argument('directory',nargs='?')
+    p.add_argument('--profile',choices=['quick','standard','stable'])
+    p.add_argument('--wait',type=int,default=0)
+    p.add_argument('--warmup',type=int,default=0)
+    p.add_argument('--report',type=Path)
+    p.add_argument('--topology')
+    p.add_argument('--threshold',type=float,default=10)
+    import hccl
+    hccl.arguments(p)
+    a=p.parse_args()
+    if a.threshold<0 or not math.isfinite(a.threshold): p.error('阈值必须为非负数')
+    if a.report:
+        report(a.report,json.loads((a.report/'rows.json').read_text()))
+        return
+    if min(a.repeat,a.cards,a.timeout)<1: p.error('卡数、轮次、超时必须是正数')
+    if a.kind=='p2p' and a.devices: p.error('P2P 使用 --pair 源卡,目的卡')
+    if a.kind in ['h2d','d2h'] and a.backend=='all' and a.metric=='all' and a.size!='all':
+        p.error('指定大小时请选择 --metric latency 或 --backend ubmem')
+    if not a.kind:
+        print('Ascend Bench 1.5   bw 带宽 / latency 时延 / flops 算力')
+        menu(a)
+    import runner
+    runner.run(a,plan,parse,report)
+
+if __name__=='__main__':
+    try: main()
+    except (KeyboardInterrupt,EOFError): sys.exit(130)
+    except (ValueError,OSError) as e: sys.exit(str(e))

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+python_bin="${BENCH_PYTHON:-python3}"
+"$python_bin" -m unittest
+"$python_bin" - <<'PY'
+import hashlib
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+files = """ascend-bench bench.py hccl.py heatmap.py insights.py runner.py
+test_hccl.py test_insights.py test_offline.py test_runner.py
+README.md requirements.txt topology.example.json package.sh""".split()
+out = Path("dist/Ascend-Bench-v1.5.zip")
+out.parent.mkdir(exist_ok=True)
+tmp = out.with_suffix(".tmp")
+with ZipFile(tmp, "w", ZIP_DEFLATED) as archive:
+    for name in files:
+        archive.write(name, "ascend-bench/" + name)
+with ZipFile(tmp) as archive:
+    if archive.testzip() is not None:
+        raise SystemExit("ZIP integrity check failed")
+tmp.replace(out)
+digest = hashlib.sha256(out.read_bytes()).hexdigest()
+out.with_suffix(".zip.sha256").write_text(f"{digest}  {out.name}\n")
+print(out, digest)
+PY
