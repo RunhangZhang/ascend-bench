@@ -1,4 +1,5 @@
 import hccl
+import dispatch
 import csv, fcntl, json, os, re, shlex, shutil, socket, subprocess, sys, time
 from datetime import datetime
 from itertools import permutations
@@ -28,10 +29,11 @@ def matrix(out,rows,topo,threshold):
     data={}
     for r in rows:
         if r[2]!='p2p' or r[11]!='PASS': continue
-        key=(r[3],r[8],r[7],r[10])
-        data.setdefault(key,{}).setdefault(tuple(r[5].split(',')),[]).append(r[9])
+        policy='并发 '+str(r[5].count('+')+1)+' 对' if r[5].startswith('parallel:') else '串行'
+        key=(r[3]+' / '+policy,r[8],r[7],r[10])
+        data.setdefault(key,{}).setdefault(tuple(r[6].split(',')),[]).append(r[9])
     if not data: return
-    ids=sorted({d for r in rows if r[2]=='p2p' for d in r[5].split(',')},key=int)
+    ids=sorted({d for r in rows if r[2]=='p2p' for d in r[6].split(',')},key=int)
     from heatmap import render
     render(out,data,ids,topo,threshold)
     with (out/'matrix.csv').open('w',newline='',encoding='utf-8-sig') as f:
@@ -90,6 +92,9 @@ def run(a,plan,parse,report):
         if mode!='status' and saved['host']!=socket.gethostname(): raise ValueError('请在原主机续测')
         developer=getattr(a,'developer',False)
         vars(a).update(saved['args'])
+        if 'execution' not in saved['args']:
+            a.execution='serial'
+            a.legacy=True
         if getattr(a,'developer',False) and not developer and mode!='status':
             raise ValueError('续测开发者任务需重新显式指定 --developer')
         if mode!='status':
@@ -119,6 +124,8 @@ def run(a,plan,parse,report):
     jobs=build_jobs(a,plan)
     if previous and json.loads(json.dumps(jobs))!=json.loads((out/'plan.json').read_text())[1]:
         raise ValueError('计划变化，禁止混用不同版本')
+    waves=dispatch.waves(a,jobs)
+    print(dispatch.describe(a,jobs))
     total=len(jobs)*a.repeat
     failed={i for i,v in state.items() if v[0][11]=='FAIL'}
     pending=set(range(total))-state.keys()
@@ -126,6 +133,14 @@ def run(a,plan,parse,report):
     if mode=='status': return
     todo=sorted(failed if mode=='retry' else pending)
     if not todo: return
+    wanted=set(todo)
+    batches=[]
+    for turn in range(a.repeat):
+        for wave in waves:
+            indices=[turn*len(jobs)+i for i in wave]
+            if wanted.intersection(indices):
+                batches.append(indices)
+    todo=[i for indices in batches for i in indices]
     def job(i): return jobs[i%len(jobs)]
     def preview(indices):
         for i in indices: print(i+1,shlex.join(job(i)[5]))
@@ -160,8 +175,12 @@ def run(a,plan,parse,report):
         raise ValueError('任务状态已更新，请重新查询')
     warmed=set()
     try:
-        for i in todo:
+        for indices in batches:
+            i=indices[0]
             k,b,m,g,z,cmd,ids=job(i)
+            parallel=len(indices)>1
+            if parallel:
+                ids={d for j in indices for d in job(j)[6]}
             if any(str(int(x))!=x for x in ids): raise ValueError('设备编号格式错误')
             prefix=[i+1,i//len(jobs)+1,k,b,m,g]
             index=i%len(jobs)
@@ -175,6 +194,17 @@ def run(a,plan,parse,report):
                         print('暂停，设备占用、异常或无法确认空闲',unknown,'续测目录',out)
                         return sys.exit(2)
                     time.sleep(min(10,max(0,deadline-time.monotonic())))
+                if parallel:
+                    chunk,error,timing=dispatch.execute(a,out,jobs,indices,n,parse)
+                    if n and not error:
+                        continue
+                    if not error:
+                        warmed.add(index)
+                    save(out/f'wave-{i}.json',timing)
+                    for j,rows in chunk.items():
+                        save(out/'state'/f'{j}.json',rows)
+                        state[j]=rows
+                    break
                 tag=datetime.now().strftime('%H%M%S%f')
                 log=out/f'{i+1:05}-{tag}-warm{n}.log'
                 print(f'[{i+1}/{total}]', '预热' if n else '实测',shlex.join(cmd),flush=True)

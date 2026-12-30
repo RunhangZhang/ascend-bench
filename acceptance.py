@@ -12,6 +12,7 @@ from pathlib import Path
 from statistics import mean
 
 import batch
+import dispatch
 import galaxy
 import report_templates
 import hardware
@@ -47,6 +48,7 @@ def collect(paths):
             values,_=insights.aggregate(dict(rows=rows))
             args=meta.get('args',{})
             records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
+                                waves=dispatch.summary(rows,insights.windows(f.parent))[1:],
                                 failed=sum(r[11]!='PASS' for r in rows),
                                 samples=[[list(k),v] for k,v in values.items()]))
     return records
@@ -62,10 +64,10 @@ def index(records):
     return data,sources
 
 
-def points(job):
+def points(job,scope=None):
     k,b,m,g,z=job[:5]
     def key(d,size,item,unit):
-        return (k,b,m,g,d,str(size),item,unit)
+        return (k,b,m,scope or g,d,str(size),item,unit)
     if k=='hccl':
         for size in hccl.sizes(z):
             yield key(g,size,'时延','us')
@@ -146,8 +148,11 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
         for item,(a,jobs,row) in zip(flat,plans):
             before=len(pending)
             reusable=False
-            for job in jobs:
-                keys=list(points(job))
+            scopes=dispatch.scopes(a,jobs)
+            shortfall=0
+            gaps_by_group=defaultdict(int)
+            for pos,job in enumerate(jobs):
+                keys=list(points(job,scopes.get(pos)))
                 need=0
                 for key in keys:
                     spec=[a.repeat,item.get('target'),item.get('unit')]
@@ -156,7 +161,13 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
                     targets[key]=spec
                     reusable=reusable or key in data
                     need=max(need,a.repeat-len(data.get(key,[])))
-                if action=='missing' and need:
+                shortfall=max(shortfall,need)
+                if action=='missing' and scopes and need and a.kind!='matrix':
+                    scope=scopes.get(pos)
+                    devices=scope[9:].replace('+',',') if scope else job[3]
+                    key=(devices,job[:3],job[4])
+                    gaps_by_group[key]=max(gaps_by_group[key],need)
+                if action=='missing' and need and not scopes:
                     if job[0]=='hccl':
                         for z in hccl.sizes(job[4]):
                             gap=max(a.repeat-len(data.get(key,[])) for key in keys if key[5]==str(z))
@@ -164,7 +175,24 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
                                 pending.append(dict(retry_task(item,job,gap),size=str(z)))
                     else:
                         pending.append(retry_task(item,job,need))
-            if action=='missing' and not reusable:
+            if action=='missing' and scopes and shortfall:
+                # Preserve simultaneous peers even when only one metric is missing.
+                if a.kind=='matrix' or not reusable:
+                    pending.append(dict(item,repeat=shortfall))
+                else:
+                    for (devices,(kind,b,m),size),gap in gaps_by_group.items():
+                        t={k:v for k,v in item.items() if k in batch.COMMON|{'name','unit','target'}}
+                        t.update(type=kind,devices=devices,repeat=gap)
+                        if ',' not in devices:
+                            t['execution']='serial'
+                        if kind=='flops':
+                            t.update(precision=size)
+                        else:
+                            t.update(backend=b,metric=m)
+                            if size!='ladder':
+                                t.update(size=str(size))
+                        pending.append(t)
+            elif action=='missing' and not reusable:
                 pending[before:]=[item]
         if action=='test':
             pending=flat
@@ -182,7 +210,7 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
         for t in pending:
             # Collapse just one dimension, never produce a Cartesian product.
             axis='precision' if t['type']=='flops' else 'size'
-            if t['type']=='hccl' or axis not in t or isinstance(t[axis],list) or t[axis]=='all':
+            if t['type']=='hccl' or t.get('type')=='matrix' or axis not in t or isinstance(t[axis],list) or t[axis]=='all':
                 compact[len(compact)]=t
                 continue
             stamp=json.dumps({k:v for k,v in t.items() if k!=axis},sort_keys=True)
@@ -241,10 +269,17 @@ def write(context,out,new=None):
                 verdict='达标' if rate>=100 else '未达标'
         table.append([*key,len(values),avg,limit,rate,verdict,','.join(sources[key]),source])
     tables={'性能验收':table,'缺失项':gaps,'数据来源':trace}
+    details=[[i,*row] for i,rec in enumerate(records,1) for row in rec.get('waves',[])
+             if not targets or any((*row[1:5],d,str(row[5]),*row[6:8]) in targets for d in row[4][9:].split('+'))]
+    if details:
+        tables['并发统计']=[['来源编号',*dispatch.summary([])[0]],*details]
+    parallel=dispatch.retention(accepted)
+    if len(parallel)>1:
+        tables['并发对照']=parallel
     out.mkdir(mode=0o700,parents=True,exist_ok=False)
     if context['template']:
         pair=context.get('pair')
-        fill_values={k:v for k,v in accepted.items() if k[0]!='p2p' or not pair or k[3]==pair}
+        fill_values={k:v for k,v in accepted.items() if k[0]!='p2p' or not pair or k[4]==pair}
         source=base64.b64decode(context['template'])
         if context.get('rules'):
             raw,log=report_templates.custom(source,context['rules'],fill_values,context['overwrite'])

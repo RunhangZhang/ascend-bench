@@ -1,6 +1,8 @@
-# Ascend Bench V2.4
+# Ascend Bench V2.5
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+
+**V2.5 验证范围**　119 项离线测试通过。浏览器模拟双卡并发及历史验收，使用模拟命令验证四卡 ACL 串并行对照、十六卡算力与银河 PR 副本回填。未连接真实 NPU。
 
 **V2.4 验证范围**　109 项离线测试通过。浏览器模拟验证默认模板保存、映射编辑及下载，读回自定义单元格。Shell 使用银河 PR 原表和模拟样本回填 102 格。未连接真实 NPU。
 
@@ -33,6 +35,57 @@ python3 -m pip install -r requirements.txt
 ```
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
+
+## V2.5 多卡并发
+
+**升级提醒**　以前没有设置执行模式的多卡方案，重新启动时默认使用 auto。要复现旧版独立逐卡测量，请显式选 serial。续测旧任务保留原调度。并发会同时占用多张卡，请先确认使用权。空闲检查不能预约设备。
+
+### Web
+
+在「测试中心」选择多张已分配的空闲卡，打开「新建测试 → 参数配置」，选 H2D、D2H、算力或 P2P 矩阵，设置「执行模式」和「最大同时命令数」。点击「预览执行计划」，核对设备、每轮批数和最大同时命令数后启动。使用「方案与验收」或「性能验收报告」时以方案中的调度配置为准。顶部选卡只替换设备。
+
+![两卡 H2D 并发预览](docs/parallel.png)
+
+| execution | 实际调度 |
+|---|---|
+| auto（默认） | H2D/D2H ACL 阶梯、时延、算力按同一项、同一规格并发。矩阵同时运行无设备冲突的有向卡对。UBMEM 主机传输带宽保留原生卡组，HCCL 保留集合通信。 |
+| serial | 按独立命令串行，主机传输和算力每次一张卡。单卡对及 HCCL 保留命令本身的参与设备。 |
+| parallel | 强制使用独立命令并发，UBMEM 主机带宽也展开为逐卡命令。没有可并发的独立命令时拒绝执行。 |
+| native | 仅用于 HCCL 或 UBMEM 主机传输带宽。由底层程序管理卡组，工具不推断内部重叠。 |
+
+concurrency 限制同批命令数（1–256）。留空时尽量并发。矩阵一条命令占两张卡，原生多卡命令不受卡数拆分限制。parallel 至少需要上限 2。分批后落单的命令按独立结果计。多个 YAML 测试项依次执行，分成多个单卡测试项不会自动并发。
+
+### Shell 与 YAML
+
+```bash
+# 离线预览。核实资源后移除 --dry-run，按提示确认
+./ascend-bench h2d --backend acl --metric bw --devices 0,1,2,3 --execution parallel --concurrency 4 --dry-run
+./ascend-bench d2h --metric latency --size 4KB --devices 0,1 --execution serial --dry-run
+./ascend-bench matrix --backend urma --metric bw --size 4MB --devices 0,1,2,3 --execution parallel --dry-run
+```
+
+将以下方案保存为 compare.yaml。先逐卡采集独立参考，再用相同四张卡并发。可在 settings 设默认值，每项可覆盖。
+
+```yaml
+name: 四卡 ACL 串行与并发对照
+settings: {devices: [0, 1, 2, 3], warmup: 1, repeat: 3}
+tests:
+  - {type: h2d, backend: acl, metric: bw, execution: serial}
+  - {type: h2d, backend: acl, metric: bw, execution: parallel, concurrency: 4}
+```
+
+```bash
+./ascend-bench run compare.yaml --dry-run
+./ascend-bench accept compare.yaml --action test
+```
+
+### 统计与续测
+
+- 每批在预热和实测前统一检查涉及的卡。工作线程同步发令，整批完成后再进入下一批。任一命令失败、返回档位不一致或无共同命令窗口，整批标为失败。retry 重跑整批，resume 恢复未完成批次。验收补测保留并发同伴，矩阵按原任务重跑所缺轮次以保持卡对组合。
+- 「设备组」字段保留独立卡号、单卡对和原生卡组。独立进程并发使用 `parallel:0+1`，矩阵示例为 `parallel:0,1+2,3`。相同卡号但不同并发组分别统计。历史合并、补测、基线比较和自定义 Excel 映射沿用该字段。需要确定口径时请填写完整组名。旧的独立单卡结果只可作为独立参考。
+- 「并发统计」按轮次、实际并发组和规格列出均值、最小、最大、总体变异系数及主机侧命令共同窗口。wave-*.json 保存本机单调时钟区间。带宽和算力只对完整同组结果求和，时延不求和。主机命令窗口含程序启动和退出时间，无法证明设备内核或 ACL 阶梯各档同步。各卡求和是估计值，不能作为精确测量的整机吞吐。
+- 「性能验收报告 → 并发对照」将带宽或算力的并发组内各卡均值之和除以同卡、同规格的独立参考和，乘 100% 得到保持率。缺少参考时留空。合并历史时请选择相同主机、版本、拓扑及采样条件，目标方案要同时包含两种口径，或选择「仅历史 · 全部指标」。
+- 银河 PR 算力总值只接受完整 0–15 卡同组并发估计，ACL 多卡按实际并发组匹配。旧版逐卡相加的算力汇总已移除。矩阵并发卡对不会填入独立 P2P 汇总。
 
 ## V2.4 报告模板管理
 
@@ -121,7 +174,7 @@ Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个
 |---|---|
 | [quick.yaml](templates/quick.yaml) | 单卡 H2D、D2H 4 KB 时延，推荐首次验证 |
 | [acceptance.yaml](templates/acceptance.yaml) | 双卡 H2D、D2H 阶梯带宽和时延、URMA 双向卡对矩阵、四种精度算力，预热 1 次、实测 3 次 |
-| [galaxy_16p.yaml](templates/galaxy_16p.yaml) | **需要完整 16 卡**。逐卡算力、ACL 阶梯、时延、2 → 3 URMA、16P AIV 与 CCU 的 FP32 AllReduce，含 4 KB 和 1 GB |
+| [galaxy_16p.yaml](templates/galaxy_16p.yaml) | **需要完整 16 卡**。多卡算力、ACL 阶梯、时延、2 → 3 URMA、16P AIV 与 CCU 的 FP32 AllReduce，含 4 KB 和 1 GB |
 | [galaxy_16p_ub.yaml](templates/developer/galaxy_16p_ub.yaml) | 完整 16 卡方案另加 UBMEM 八组搬运拓扑和有向卡对，需要 --developer 和独立扩展 |
 
 整机模板的设备分组是示例，运行前应核对实际拓扑与授权。双机请使用单独的 hccl_32p.yaml 并替换示例地址与网卡。不会自动扩展到其他节点。Web 沿用授权列表、预览票据、启动前及每条命令前的占用检查。
@@ -138,7 +191,7 @@ Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个
 仅合并时写入 results/accept-时间戳/，实际测试时写入批次目录的 acceptance/。acceptance.xlsx 包含性能验收、缺失项、数据来源和可选的回填记录、硬件规格；report.html 供浏览，acceptance.json 供后续处理。galaxy.xlsx 是原表副本。报告包含本机路径与环境信息，外发前请检查。
 
 - 支持银河 PR 伙伴出口降 bin 测试表的「性能规格数据」、H2D/D2H 阶梯与 UBMEM 明细、超内 HCCL 及对应实测表。依据表头、单位和设备标识识别，支持原表中的共享字符串和内联字符串。仅接受无宏、未加密、最大 8 MiB 的可信 .xlsx 文件。原表由用户提供，仓库不包含实机工作簿。
-- 16 卡算力需集齐 0–15 卡才写总值和每卡平均。搬运带宽按卡组、卡号、档位匹配，组内均值需完整卡组。单卡 ACL 结果不会冒充并发多卡拓扑。P2P 汇总遇到多个卡对时跳过歧义项，或按指定方向筛选。HCCL 按 16P/32P FP32 默认迭代口径匹配，1 GB 对应汇总区，成套时延和算法带宽可补充缺少的明细行。
+- 16 卡算力需同组并发且集齐 0–15 卡才写总值和每卡平均。搬运带宽按卡组、卡号、档位匹配，组内均值需完整卡组。单卡 ACL 结果不会冒充并发多卡拓扑。P2P 汇总遇到多个卡对时跳过歧义项，或按指定方向筛选。HCCL 按 16P/32P FP32 默认迭代口径匹配，1 GB 对应汇总区，成套时延和算法带宽可补充缺少的明细行。
 - 只写成功且样本足够的数值。默认填空及追加匹配的 HCCL 明细，不替换已有数字；覆盖选项作用于所有匹配区域，包括汇总及明细。保留公式、文本、图片和未匹配工作表。不会生成 MC2、HBM、推理等本工具没有采集的数据。请以「回填记录」核对每个地址、旧值、新值和跳过原因。
 
 ## 在页面填写验收基线
@@ -656,14 +709,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.4.zip*
+ls dist/Ascend-Bench-v2.5.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.4.zip.sha256
-unzip Ascend-Bench-v2.4.zip
+sha256sum -c Ascend-Bench-v2.5.zip.sha256
+unzip Ascend-Bench-v2.5.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
@@ -746,7 +799,7 @@ python3 -m unittest
 选项编号从 1 开始；设备 ID 从 0 开始。A 立即选择当前分支所有下级默认项，B 返回，Q 退出。C 输入实际卡号、卡对或大小。精度、时延设备和数据量可按菜单编号多选 1,3 或 1-4。运行前用 p 展开命令，y 确认启动。
 
 - P2P → urma / ubmem（开发者） → bw / latency → 卡对 → 数据量。默认只用 2→3，C 可输入 0,8。带宽一次返回单向和双向值。全测不枚举全部卡对。ubmem 带宽档位 512B~128KB（9 档），urma 带宽 1KB~32MB（11 档），时延 512B~128KB（9 档）。
-- H2D / D2H → ubmem（开发者带宽）、acl（自动阶梯带宽）、default（独立时延）。时延逐卡执行，不传 --ms，512 B 到 128 KB 共 9 档，按 ns 输出。带宽单位 GB/s。ACL 不指定 -s，由设备生成档位，且只逐卡执行（多卡/设备组自动展开为单卡）。
+- H2D / D2H → ubmem（开发者带宽）、acl（自动阶梯带宽）、default（独立时延）。时延每卡独立发令，默认多卡并发，不传 --ms，512 B 到 128 KB 共 9 档，按 ns 输出。带宽单位 GB/s。ACL 不指定 -s，由设备生成档位，每卡生成一条阶梯命令，默认多卡并发。
 - flops → 精度 → 卡号。支持 FP16、BF16、FP32、HF32、INT8、HIF8、MXFP4、FP8、MXFP8。按返回字段区分 TFLOPS 和 TOPS。
 - 主菜单 A 在默认 16 卡配置下标准模式执行 476 条命令，每轮包括 P2P 20 条、H2D 和 D2H 各 156 条、算力 144 条。开发者模式额外加入 162 条 UBMEM 命令，共 638 条。预设带宽组复用历史 8 组设备编号，不代表新机器实际物理拓扑。
 
@@ -770,7 +823,7 @@ python3 -m unittest
 
 ## 结果和限制
 
-results/时间戳/ 下有 plan.json、environment.txt、逐条 .log 和 .err、rows.json、统计.csv、明细.csv、可选算力汇总及 benchmark.xlsx。统计只计算成功项，失败行详见明细。PASS 表示退出码为零且解析出正数，不代表达到验收阈值。失败后继续下一条，存在失败时整体返回 1。用 Ctrl+C 结束时汇总已完成项。
+results/时间戳/ 下有 plan.json、environment.txt、逐条 .log 和 .err、rows.json、统计.csv、明细.csv、可选并发统计及 benchmark.xlsx。统计只计算成功项，失败行详见明细。PASS 表示退出码为零且解析出正数，不代表达到验收阈值。失败后继续下一条，存在失败时整体返回 1。用 Ctrl+C 结束时汇总已完成项。
 
 ```bash
 python3 bench.py --report results/实际时间戳

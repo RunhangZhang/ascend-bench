@@ -80,6 +80,9 @@ def mapped(title,table,values):
     # Key: type, backend, metric, device group, device, bytes/precision, item, unit.
     import bench
     header=table.get(1,{})
+    def bandwidth(k,b,g,d,z):
+        scope='parallel:'+g.replace(',','+') if b=='acl' and ',' in g else g
+        return values.get((k,b,'bw',scope,d,z,'带宽','GB/s'))
     k='h2d' if 'H2D' in title.upper() else 'd2h' if 'D2H' in title.upper() else None
     if k and ('UBMEM' in title.upper() or '阶梯' in title):
         b='ubmem' if 'UBMEM' in title.upper() else 'acl'
@@ -91,7 +94,7 @@ def mapped(title,table,values):
                 g=group(r.get(a,''))
                 if not g:
                     continue
-                yield n,col,values.get((k,b,'bw',g,r.get(d),r.get(z),'带宽','GB/s'))
+                yield n,col,bandwidth(k,b,g,r.get(d),r.get(z))
     if 'HCCL' in title.upper():
         for cols in ('ABCDEF','DEFGHI'):
             a,b,c,d,e,f=cols
@@ -113,7 +116,7 @@ def mapped(title,table,values):
             precision=get(n,'A').lower()
             if precision not in bench.PREC:
                 continue
-            samples=[values.get(('flops','compute','flops',str(i),str(i),precision,'算力',
+            samples=[values.get(('flops','compute','flops','parallel:'+'+'.join(map(str,range(16))),str(i),precision,'算力',
                                  'TOPS' if precision=='int8' else 'TFLOPS')) for i in range(16)]
             if all(samples):
                 yield n,'E',sum(samples)
@@ -128,7 +131,7 @@ def mapped(title,table,values):
             for col in 'BCDEFGHIJKLMNOPQR':
                 z=size(get(head,col))
                 if z:
-                    samples=[values.get((k,b,'bw',g,d,z,'带宽','GB/s')) for d in g.split(',')]
+                    samples=[bandwidth(k,b,g,d,z) for d in g.split(',')]
                     if all(samples):
                         yield n,col,mean(samples)
     pairs=defaultdict(list)

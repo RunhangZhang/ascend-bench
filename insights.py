@@ -10,6 +10,16 @@ from datetime import datetime
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
 
+def windows(p):
+    times={}
+    for path in p.glob('wave-*.json'):
+        if path.is_symlink():
+            raise ValueError('不支持链接的并发记录')
+        wave=read(path)
+        times.update({log:wave['overlap_ms'] for log in wave['intervals']})
+    return times
+
+
 def load(path,rows=None):
     p=Path(path)
     if rows is None and not p.exists():
@@ -31,7 +41,9 @@ def load(path,rows=None):
     v=re.search(r'npu-smi\s+(\S+)',env)
     if args.get('kind')=='hccl': meta['通信配置']=str(args.get('hosts'))+' / '+str(args.get('nic'))
     if v: meta['npu-smi']=v[1]
-    return dict(name=p.stem,meta=meta,rows=rows,total=len(plan)*args.get('repeat',1) or None)
+    times=windows(p)
+    meta['执行策略']=args.get('execution','旧版串行 / 原生')
+    return dict(name=p.stem,meta=meta,rows=rows,times=times,total=len(plan)*args.get('repeat',1) or None)
 
 def aggregate(data):
     groups=defaultdict(list)
@@ -129,7 +141,7 @@ def page(out,data,base=None,limit=5,method='mad'):
     html.append('<div class="cards">'+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in cards)+'</div>')
     html.append('<h2>运行条件</h2>')
     sets=[base,data] if comparison else [data]
-    html.append(table(['批次','主机','CANN 路径','npu-smi','预热','轮次','通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'未知') for k in ['主机','CANN 路径','npu-smi','预热','轮次']]+list(counts(s)) for s in sets]))
+    html.append(table(['批次','主机','CANN 路径','npu-smi','执行策略','预热','轮次','通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'未知') for k in ['主机','CANN 路径','npu-smi','执行策略','预热','轮次']]+list(counts(s)) for s in sets]))
     for batch in sets:
         if '通信配置' in batch['meta']:
             html.append('<p>'+esc(batch['name']+' · HCCL 节点 / 网卡 '+batch['meta']['通信配置'])+'</p>')
@@ -159,10 +171,15 @@ def page(out,data,base=None,limit=5,method='mad'):
         import spikes
         section, extra = spikes.render(out,data['rows'],method,table)
         extra.update(collective)
+        import dispatch
+        waves=dispatch.summary(data['rows'],data.get('times'))
+        if len(waves)>1:
+            extra['并发统计']=waves
+            html.append('<h2>并发统计</h2><p>命令共同窗口只反映主机侧命令重叠。带宽与算力之和为估计，时延不求和。CV 为总体标准差除以均值。</p>'+table(waves[0],waves[1:]))
         html.append(section)
         stats=[[*key,len(v),mean(v),min(v),max(v)] for key,v in groups.items()]
         power=[r for r in stats if r[0]=='flops']
-        if power: html.append('<h2>逐卡算力</h2>'+table(['卡号','精度','单位','均值','同精度相对峰值'],[[r[4],r[5],r[7],r[9],'▰'*round(16*r[9]/max(x[9] for x in power if x[5:8]==r[5:8]))] for r in power]))
+        if power: html.append('<h2>逐卡算力</h2>'+table(['设备组','卡号','精度','单位','均值','同精度相对峰值'],[[r[3],r[4],r[5],r[7],r[9],'▰'*round(16*r[9]/max(x[9] for x in power if x[5:8]==r[5:8]))] for r in power]))
         html.append('<h2>指标明细</h2><input placeholder="筛选设备、精度或指标">'+table(keys+['次数','均值','最小','最大'],stats))
     for s in sets:
         errors=[[r[0],*r[2:6],r[7],r[12],r[13],'FAIL'] for r in s['rows'] if r[11]!='PASS']

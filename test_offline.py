@@ -35,7 +35,7 @@ class Tests(unittest.TestCase):
             if cmd[0]=='npu-smi': return NS(returncode=0,stdout='| 10 | NPU | OK |\n| 11 | NPU | OK |\nNo running processes found in NPU 10\nNo running processes found in NPU 11',stderr='')
             kw['stdout'].write('{"Latency":[{"latency":"125 ns"}]}')
             return NS(returncode=0)
-        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','--yes','--output',d]),patch('builtins.input',side_effect=['3','2','11,12','1-2']),patch('shutil.which',return_value='mock'),patch.object(subprocess,'run',fake):
+        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','--yes','--execution','serial','--output',d]),patch('builtins.input',side_effect=['3','2','11,12','1-2']),patch('shutil.which',return_value='mock'),patch.object(subprocess,'run',fake):
             bench.main()
             out=next(Path(d).iterdir())
             self.assertEqual(len(json.loads((out/'rows.json').read_text())),4)

@@ -31,6 +31,8 @@
 <label>物理卡号<input id="devices" placeholder="点击上方卡片或输入 8,9"></label>
 <label id="metricBox">测试项目<select id="metric"></select></label>
 <label id="sizeBox">数据量<input id="size" value="4KB"></label>
+<label>执行模式<select id="execution"><option value="auto">智能 · 多卡自动并发</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">并发 · 独立命令</option><option value="native">原生 · UBMEM 带宽或 HCCL</option></select></label>
+<label>最大同时命令数<input id="concurrency" type="number" min="1" max="256" placeholder="默认按可用卡组，原生命令不拆分"></label>
 <label>重复轮数<input id="repeat" type="number" min="1" value="1"></label>
 <label>外部预热次数<input id="warmup" type="number" min="0" value="0"></label>
 <label id="opBox" hidden>算子<select id="op"></select></label>

@@ -17,10 +17,11 @@ import spikes
 import suites
 import hardware
 import catalog
+import dispatch
 from version import VERSION
 
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
-COMMON = {'repeat', 'warmup', 'timeout', 'wait', 'cards'}
+COMMON = {'execution','concurrency','repeat', 'warmup', 'timeout', 'wait', 'cards'}
 FIELDS = {
     'h2d': {'backend', 'metric', 'devices', 'size'},
     'd2h': {'backend', 'metric', 'devices', 'size'},
@@ -74,9 +75,13 @@ def label(text):
 
 
 def option(key, value):
+    if key=='execution':
+        if value not in dispatch.MODES:
+            raise ValueError('execution 需要 auto / serial / parallel / native')
+        return value
     if key in COMMON or key in ('ranks','iters','warmup_iters'):
         lower = 0 if key in ('warmup','wait','warmup_iters') else 1
-        if type(value) is not int or not lower <= value <= (256 if key=='cards' else 100000):
+        if type(value) is not int or not lower <= value <= (256 if key in ('cards','concurrency') else 100000):
             raise ValueError('数值越界或不是整数 '+key)
         return value
     values = value if isinstance(value,list) else [value]
@@ -151,6 +156,7 @@ def prepare(config, args, app):
                     if val!='all' and not set(val.split(',')) <= {t[n] for t in allowed}:
                         raise ValueError('不支持的 '+key)
             jobs = runner.build_jobs(a,app.plan)
+            dispatch.waves(a,jobs)
             for idx,attr in [(1,'backend'),(2,'metric')]:
                 val = getattr(a,attr)
                 if val!='all' and not set(val.split(',')) <= {j[idx] for j in jobs}:
@@ -183,7 +189,11 @@ def summary(root, state):
             data = insights.load(folder)
             ok,bad,_ = insights.counts(data)
             tables,_ = spikes.analyze(data['rows'],'mad')
-            for name, values in hccl_report.tables(data['rows']).items():
+            details=hccl_report.tables(data['rows'])
+            parallel=dispatch.summary(data['rows'],data.get('times'))
+            if len(parallel)>1:
+                details['并发统计']=parallel
+            for name, values in details.items():
                 target = collective.setdefault(name,[['序号','任务']+values[0]])
                 target.extend([[entry['id'],entry['name'],*r] for r in values[1:]])
             for tab,key in [(stats,'性能分布'),(events,'尖峰明细')]:
@@ -250,9 +260,9 @@ def execute(args, app):
         if 'target' in task:
             print('验收目标',task['target'],task['unit'])
         elif cfg.get('profile'):
-            for line in hardware.preview(cfg['profile'],jobs):
+            for line in hardware.preview(cfg['profile'],dispatch.scoped_jobs(a,jobs)):
                 print(line)
-        print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat)
+        print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat,dispatch.describe(a,jobs))
         for job in jobs if args.dry_run else jobs[:1]:
             print(shlex.join(job[5]))
     if args.dry_run:

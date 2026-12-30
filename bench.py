@@ -1,5 +1,6 @@
 from version import VERSION
 import environment
+import dispatch
 import argparse, csv, json, math, os, re, shlex, shutil, socket, statistics, subprocess, sys
 from pathlib import Path
 from datetime import datetime
@@ -152,8 +153,8 @@ def menu(a):
             stages=stages[:3]
             if v!='all':
                 if a.kind=='p2p': stages.append(('pair','源卡,目的卡（自定义如 0,8，全测用默认卡对）',['2,3','auto']))
-                elif v=='latency': stages.append(('devices','时延设备 ID（可多选，逐卡执行）',list(map(str,range(a.cards)))))
-                elif a.backend=='acl': stages.append(('devices','ACL 阶梯设备 ID（逐卡执行，可多选）',list(map(str,range(a.cards)))))
+                elif v=='latency': stages.append(('devices','时延设备 ID（可多选，默认自动调度）',list(map(str,range(a.cards)))))
+                elif a.backend=='acl': stages.append(('devices','ACL 阶梯设备 ID（默认自动调度，可多选）',list(map(str,range(a.cards)))))
                 else: stages.append(('devices','设备组（自定义如 0,2,4；多组用分号分隔）',topologies(a)))
         elif key in ('devices','pair'):
             a.size='all'; stages=stages[:i+1]
@@ -191,6 +192,8 @@ def plan(a):
             raw=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
             groups=list(dict.fromkeys(d for g in raw for d in g.split(',')))
         else: groups=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
+        if b=='ubmem' and k in ('h2d','d2h') and m=='bw' and getattr(a,'execution','auto') in ('serial','parallel') and not getattr(a,'legacy',False):
+            groups=list(dict.fromkeys(d for g in groups for d in g.split(',')))
         if m=='flops': sizes=PREC if a.precision=='all' else a.precision.split(',')
         elif b=='acl' and m=='bw':
             if a.size!='all': raise ValueError('ACL 阶梯带宽由工具自动生成档位，请用 --size all')
@@ -281,17 +284,6 @@ def report(out,rows,method='mad',source=None):
     stats=[list(key)+[len(v),statistics.mean(v),min(v),max(v)] for key,v in groups.items()]
     tables={'统计':[head[2:9]+['单位','成功次数','平均','最小','最大']]+stats,'明细':[head]+rows}
     tables.update(extra)
-    totals=defaultdict(list)
-    for r in rows:
-        if r[2]=='flops': totals[r[1],r[7]].append(r)
-    if totals:
-        tab=[['轮次','精度','成功数','计划数','单位','有效卡合计','有效卡均值']]
-        for (iteration,prec),items in totals.items():
-            valid=[r for r in items if r[11]=='PASS']
-            for unit in sorted({r[10] for r in valid} or {''}):
-                values=[r[9] for r in valid if r[10]==unit]
-                tab.append([iteration,prec,len(values),len(items),unit,sum(values) if values else None,statistics.mean(values) if values else None])
-        tables['算力汇总']=tab
     for name,data in tables.items():
         with (out/(name+'.csv')).open('w',encoding='utf-8-sig',newline='') as f:
             csv.writer(f).writerows(data)
@@ -325,6 +317,8 @@ def parser_for_tests():
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
     p.add_argument('--pair',default='2,3')
     p.add_argument('--devices')
+    p.add_argument('--execution',choices=dispatch.MODES,default='auto')
+    p.add_argument('--concurrency',type=int,help='最大同时命令数，原生多卡命令不拆分')
     p.add_argument('--cards',type=int,default=16)
     p.add_argument('--repeat',type=int,default=1)
     p.add_argument('--timeout',type=int,default=300)
@@ -398,6 +392,10 @@ def main():
         print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
         print('当前模式：'+('开发者' if a.developer else '标准')+' · [7] 环境诊断 · [8] 切换开发者模式')
         menu(a)
+        if a.devices and ',' in a.devices and not (a.dry_run or a.yes) and a.kind!='hccl':
+            a.execution=input('调度 auto / parallel / serial / native，回车保留 > ').strip() or a.execution
+            cap=input('并发命令上限，回车保留 > ').strip()
+            if cap: a.concurrency=int(cap)
     import runner
     runner.run(a,plan,parse,report)
 

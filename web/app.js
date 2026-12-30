@@ -59,6 +59,9 @@ function defaults(){
 }
 function explain(resetSize=false){
  const k=$('kind').value,choice=$('metric').value,metric=choice.split(':')[1];
+ const native=$('execution').querySelector('option[value=native]');
+ native.disabled=k!=='hccl'&&!(['h2d','d2h'].includes(k)&&choice==='ubmem:bw');
+ if(native.disabled&&native.selected)$('execution').value='auto';
  const hide=k==='flops'||choice==='acl:bw';
  $('sizeBox').hidden=hide;
  if(resetSize)$('size').value=hide?'':choice==='urma:bw'?'4MB':'4KB';
@@ -70,6 +73,11 @@ function explain(resetSize=false){
 }
 function configure(){
  const k=$('kind').value;
+ for(const option of $('execution').options){
+  option.disabled=option.value==='parallel'&&['hccl','p2p'].includes(k)||
+   option.value==='native'&&!['hccl','h2d','d2h'].includes(k);
+ }
+ if($('execution').selectedOptions[0].disabled)$('execution').value='auto';
  list('metric',options[k]);$('metric').value=settings.defaults[k][0];
  $('opBox').hidden=$('dtypeBox').hidden=k!=='hccl';
  $('op').selectedIndex=$('dtype').selectedIndex=0;
@@ -82,7 +90,7 @@ $('level').onchange=()=>{
  const [w,r]=settings.levels[$('level').value];
  $('warmup').value=w;$('repeat').value=r;invalidate();
 };
-$('reset').onclick=()=>{recommended=true;$('level').value='quick';$('level').onchange();configure();};
+$('reset').onclick=()=>{$('execution').value='auto';$('concurrency').value='';recommended=true;$('level').value='quick';$('level').onchange();configure();};
 for(const el of document.querySelectorAll('#formPane input,#formPane select,#yaml')) el.addEventListener('input',invalidate);
 $('template').onchange=()=>{closeSuite();$('matched').textContent='选择规格后点击按规格生成。';$('yaml').value=settings.templates[$('template').value];invalidate();};
 $('upload').onchange=run(async()=>{
@@ -169,7 +177,8 @@ function build(){
  const ids=selected(), type=$('kind').value, metric=$('metric').value;
  if(!ids.length)throw Error('已授权空闲卡不足，请确认使用权并刷新设备。');
  if(ids.some(x=>!/^\d+$/.test(x))||new Set(ids).size!==ids.length)throw Error('请指定不重复的设备号');
- const test={type,repeat:Number($('repeat').value),warmup:Number($('warmup').value)};
+ const test={type,execution:$('execution').value,repeat:Number($('repeat').value),warmup:Number($('warmup').value)};
+ if($('concurrency').value)test.concurrency=Number($('concurrency').value);
  if(type==='hccl'){
   test.ranks=ids.length;
   if(ids.length===16&&ids.join(',')!==Array.from({length:16},(_,i)=>i).join(','))throw Error('16 卡模式需要 0–15 全部设备');
@@ -230,7 +239,7 @@ function update(s){
  $('task').textContent=s.name||'暂无网页任务';
  $('progress').max=s.total||1;$('progress').value=s.done||0;
  $('progressText').textContent=s.total?s.done+' / '+s.total+' 条已结束':'';
- $('info').textContent=s.id?'设备 '+s.devices.join(',')+' · '+s.id:'网页任务串行执行，关闭页面不会中止运行。';
+ $('info').textContent=s.id?'设备 '+s.devices.join(',')+' · '+s.id:'任务依次执行，任务内按所选模式调度多卡。关闭页面不会中止运行。';
  $('log').textContent=s.log||'暂无日志';
  if($('follow').checked)$('log').scrollTop=$('log').scrollHeight;
  $('pause').disabled=$('stop').disabled=!s.active||s.state==='等待停止';
