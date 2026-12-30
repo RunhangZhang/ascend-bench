@@ -9,9 +9,10 @@ from version import VERSION
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-files = """ascend-bench bench.py dispatch.py test_dispatch.py test_native.py acceptance.py galaxy.py report_templates.py test_report_templates.py test_acceptance.py catalog.py hardware.py test_v22.py suites.py test_suites.py environment.py test_environment.py webapp.py test_webapp.py web/index.html web/app.css web/app.js hccl_report.py test_hccl19.py batch.py test_batch.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
+files = """ascend-bench bench.py dispatch.py test_dispatch.py test_native.py acceptance.py galaxy.py report_templates.py test_report_templates.py test_acceptance.py catalog.py hardware.py test_v22.py suites.py test_suites.py environment.py test_environment.py webapp.py test_webapp.py projects.py results.py test_projects.py test_results.py test_workbench.py hccl_report.py test_hccl19.py batch.py test_batch.py spikes.py test_spikes.py diagnostics.py ub.py test_ub.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
 test_hccl.py test_insights.py test_offline.py test_runner.py
-README.md ci/check.yml docs/suite-preview.png docs/acceptance.png docs/report-templates.png docs/parallel.png docs/editor.png docs/picker.png docs/new.png docs/hardware.png requirements.txt topology.example.json package.sh""".split()
+README.md ci/check.yml ci/web_fixture.py ci/web_smoke.cjs docs/workbench.png docs/project-missing.png docs/run-result.png docs/suite-v3.png requirements.txt topology.example.json package.sh""".split()
+files += sorted(str(p) for p in Path("web").iterdir() if p.suffix in (".html",".css",".js"))
 files += sorted(str(p) for p in Path("templates").rglob("*.yaml"))
 out = Path(f"dist/Ascend-Bench-v{VERSION}.zip")
 out.parent.mkdir(exist_ok=True)

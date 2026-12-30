@@ -24,7 +24,7 @@ import suites
 HEADER=['类型','方式','指标','设备组','设备或卡对','字节或精度','项目','单位']
 
 
-def collect(paths):
+def collect(paths, *, complete_groups=False):
     records=[]
     seen=set()
     for source in paths:
@@ -46,12 +46,21 @@ def collect(paths):
             if not isinstance(rows,list):
                 raise ValueError('原始数据须为 rows.json 数组')
             values,_=insights.aggregate(dict(rows=rows))
+            waves=dispatch.summary(rows,insights.windows(f.parent))[1:]
+            if complete_groups:
+                # Reuse the exact membership check behind the concurrency report.
+                # Partial waves from different files must not add up to a full group.
+                complete={tuple(w[:8]) for w in waves}
+                good=[r for r in rows if not dispatch.members(r[5]) or
+                      tuple(r[1:6]+r[7:9]+[r[10]]) in complete]
+                if len(good)!=len(rows):
+                    values,_=insights.aggregate(dict(rows=good))
             args=meta.get('args',{})
             records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
                                 execution=args.get('execution'),
                                 attempts=[list(x) for x in sorted({(*r[2:6],'ladder' if r[3:5]==['acl','bw'] else str(r[7]))
                                                                     for r in rows if dispatch.members(r[5])})],
-                                waves=dispatch.summary(rows,insights.windows(f.parent))[1:],
+                                waves=waves,
                                 failed=sum(r[11]!='PASS' for r in rows),
                                 samples=[[list(k),v] for k,v in values.items()]))
     return records
@@ -112,7 +121,7 @@ def retry_task(item,job,repeat):
     return t
 
 
-def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library=''):
+def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='',*,conditions=None):
     try:
         import openpyxl
     except ImportError as exc:
@@ -164,9 +173,11 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
                 scope=scopes.get(pos)
                 keys=list(points(job,scope))
                 route=a.execution
+                candidates=keys
                 if dispatch.native(job) and route=='auto':
                     alt=dispatch.group_label('parallel',job[6])
                     other=list(points(job,alt))
+                    candidates=keys+other
                     have_native=any(key in data for key in keys)
                     have_parallel=any(key in data for key in other)
                     if action=='merge' and have_native and have_parallel:
@@ -179,6 +190,13 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
                         automatic.update(keys)
                 else:
                     required.update(keys)
+                if conditions is not None:
+                    # Unlike an explicit CLI merge, project discovery must also
+                    # match preheating and collective communication settings.
+                    expected=(a.warmup,a.hosts if a.kind=='hccl' else '',a.nic if a.kind=='hccl' else '')
+                    for key in candidates:
+                        if conditions.setdefault(key,expected)!=expected:
+                            raise ValueError('同一指标的预热或通信参数不同，请拆成不同项目')
                 need=0
                 for key in keys:
                     spec=[a.repeat,item.get('target'),item.get('unit')]
@@ -337,10 +355,16 @@ def write(context,out,new=None):
     summary=f'共 {len(table)-1} 组 · 达标 {sum(r[12]=="达标" for r in table[1:])} · 未达标 {sum(r[12]=="未达标" for r in table[1:])} · 缺样 {len(gaps)-1}'
     if '回填记录' in tables:
         summary+=f' · 原表写入 {sum(r[-1] in ("写入","新增明细") for r in log)} 格'
+    title='性能验收报告'
+    project=context.get('project')
+    if project:
+        title=escape(project)+' · '+title
+        tables['验收项目']=[['项目名称','测试方案','硬件规格','报告模板'],
+                         [project,cfg.get('name',''),(profile or {}).get('name',''),context.get('library','')]]
     book=Workbook()
     book.remove(book.active)
-    html=['<!doctype html><meta charset="utf-8"><title>性能验收报告</title><style>body{margin:4%;font:15px system-ui;color:#193750}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px}th{background:#17354d;color:white;position:sticky;top:0}tr:nth-child(even){background:#edf5f7}.scroll{overflow:auto;max-height:65vh}</style>',
-          '<h1>性能验收报告</h1><p>'+summary+'</p><p>串行、原生多卡和多进程分别统计。仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
+    html=['<!doctype html><meta charset="utf-8"><title>'+title+'</title><style>body{margin:4%;font:15px system-ui;color:#193750}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px}th{background:#17354d;color:white;position:sticky;top:0}tr:nth-child(even){background:#edf5f7}.scroll{overflow:auto;max-height:65vh}</style>',
+          '<h1>'+title+'</h1><p>'+summary+'</p><p>串行、原生多卡和多进程分别统计。仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
     if profile:
         html.append('<p>'+escape(hardware.summary(profile))+'</p>')
         hardware.sheets(book,profile)
@@ -357,7 +381,10 @@ def write(context,out,new=None):
         html.append('<h2>'+name+'</h2>'+insights.table(rows[0],rows[1:]))
     book.save(out/'acceptance.xlsx')
     (out/'report.html').write_text(''.join(html),encoding='utf8')
-    runner.save(out/'acceptance.json',dict(summary=summary,action=context['action'],tables=tables,config=cfg))
+    result=dict(summary=summary,action=context['action'],tables=tables,config=cfg)
+    if project:
+        result['project']=project
+    runner.save(out/'acceptance.json',result)
     print(summary,out/'acceptance.xlsx')
     return summary
 
@@ -367,7 +394,6 @@ def folder(root):
 
 
 def cli(argv,app):
-    import yaml
     p=argparse.ArgumentParser(prog='ascend-bench accept')
     p.add_argument('config',nargs='?',type=Path)
     p.add_argument('--action',choices=['merge','test','missing'],default='merge')
@@ -406,7 +432,7 @@ def cli(argv,app):
         return
     with tempfile.TemporaryDirectory() as tmp:
         args.config=Path(tmp)/'run.yaml'
-        args.config.write_text(yaml.safe_dump(todo,allow_unicode=True))
+        args.config.write_text(batch.dump_config(todo))
         args.devices=None
         args.acceptance=ctx
         batch.execute(args,app)

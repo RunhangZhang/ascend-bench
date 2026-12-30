@@ -1,6 +1,7 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ascend Bench · 测试平台</title><link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
+<title>Ascend Bench · 测试平台</title><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/projects.css"><link rel="stylesheet" href="/results.css">
+<script src="/results.js" defer></script><script src="/projects.js" defer></script><script src="/app.js" defer></script></head>
 <body>
 <div id="gate"><form id="login"><div class="logo"><i></i>Ascend Bench</div>
 <h1>连接测试平台</h1><p>输入服务终端显示的访问码。重启服务后请使用新码。</p>
@@ -8,28 +9,41 @@
 <button>进入控制台 →</button><p class="warn" id="loginError"></p></form></div>
 <div id="shell" hidden>
 <header><div class="logo"><i></i>Ascend Bench <small id="version"></small></div>
-<nav><button data-tab="home" class="selected">测试中心</button><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button><button data-tab="accept">性能验收报告</button><button data-tab="jobs">任务与日志</button><button data-tab="reports">历史报告</button><button data-tab="compare">基线对比</button></nav>
-<span class="live" id="badge">本机服务</span></header>
+<nav aria-label="主导航"><button data-tab="home" class="selected">工作台</button><button data-tab="jobs">任务与报告</button><button data-tab="hardware">设备与环境</button></nav>
+<button class="live" id="badge" data-tab="jobs">本机服务</button></header>
 <main><div id="notice" role="alert" hidden></div>
+<div id="workspace" class="top row">
+<div class="tabs"><button data-tab="home" class="selected" id="formTab">快速测试</button><button data-tab="projects">项目验收</button><button id="yamlTab">方案与 YAML</button></div>
+<div class="line"><button class="link" id="openDoctor"><span id="fleet"></span><span id="health" class="status"></span> ›</button><button class="link" id="refresh" title="刷新设备" aria-label="刷新设备">↻</button></div>
+</div>
+<div class="top row" id="envTabs" hidden><div class="tabs"><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button></div><button class="link" id="backWork">返回工作台 →</button></div>
 <section id="home">
-<div class="heading"><div><div class="kicker">DEVICE MONITOR</div><h1>设备概览</h1></div>
-<div class="line"><button class="light" id="openDoctor">环境诊断</button><small id="updated"></small><button class="light" id="refresh">刷新设备</button></div></div>
-<div class="panel"><div class="row"><strong id="count">正在读取设备…</strong><span id="mode"></span><span id="scope"></span></div>
+<div class="dash" id="workGrid"><div class="panel sheet">
+<div class="field" id="testChoice"><div class="row"><h2>测什么</h2><button class="link" id="moreKinds" aria-expanded="false">更多测试 ＋</button></div>
+<div class="types"><button data-kind="h2d" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 5h12v5H3zM3 14h12v5H3zM18 12h5m-3-3 3 3-3 3"/></svg></span><b>H2D 带宽</b><small>主机 → 设备</small></button><button data-kind="d2h" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5h12v5H10zM10 14h12v5H10zM7 12H1m3-3-3 3 3 3"/></svg></span><b>D2H 带宽</b><small>设备 → 主机</small></button><button data-kind="matrix" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7v7H2zM15 13h7v7h-7zM6 14v3h6m6-3-3 3 3 3M18 10V7h-6m3-3-3 3 3 3"/></svg></span><b>P2P 矩阵</b><small>卡间双向测量</small></button></div>
+<div id="otherKinds" class="choices" hidden><button data-kind="p2p">P2P 单卡对</button><button data-kind="hccl">HCCL 集合通信</button><button data-kind="flops">算力</button></div>
+<div hidden><label>测试类型<select id="kind"><option value="h2d">H2D · 主机到设备</option><option value="d2h">D2H · 设备到主机</option><option value="p2p">P2P · 卡间传输</option><option value="matrix">P2P · 性能矩阵</option><option value="flops">算力</option><option value="hccl">HCCL · 集合通信</option></select></label>
+</div></div>
+<div id="bindingPanel" class="devicebar" hidden><label class="check"><input id="reuse" type="checkbox">跟随工作台选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div>
+<div class="field" id="cardChoice"><div class="row"><h2>用几张卡</h2><small id="freeCount">正在读取设备…</small></div>
+<div class="choices" id="quantities"><button>1 卡</button><button>2 卡</button><button>4 卡</button><button>8 卡</button><button>16 卡</button></div>
+<div class="devicebar row"><div><small>已选卡号　</small><b id="cardIds"></b></div><button class="link" id="manualToggle" aria-expanded="false">手动选卡 ›</button></div>
+<div class="inset" id="manual" hidden><small id="updated"></small><div class="row"><strong id="count">正在读取设备…</strong><span id="mode"></span><span id="scope"></span></div>
 <div id="cards"></div>
 <div class="picker">
 <div class="line"><button class="light" id="allIdle">全选空闲卡</button><button class="light" id="clearCards">清空</button></div>
-<div class="line"><label for="quantity">数量</label><input id="quantity" type="number" min="1" max="16" value="2"><button id="recommend">推荐空闲卡</button></div>
+<div class="line"><label for="quantity">数量</label><input id="quantity" type="number" min="1" max="16" value="1"><button id="recommend">推荐空闲卡</button></div>
 <div class="line"><label for="groupSource">拓扑来源</label><select id="groupSource"></select><select id="pickGroup" aria-label="按拓扑组选卡"></select></div>
 </div>
-<div id="picked" role="status"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
-<div class="heading"><div><div class="kicker">BENCHMARK</div><h1>新建测试</h1></div>
-<div class="switch"><button id="formTab" class="selected">参数配置</button><button id="yamlTab">方案与验收</button></div></div>
-<div class="split"><div class="panel">
-<div id="formPane"><div class="grid">
-<label>测试类型<select id="kind"><option value="h2d">H2D · 主机到设备</option><option value="d2h">D2H · 设备到主机</option><option value="p2p">P2P · 卡间传输</option><option value="matrix">P2P · 性能矩阵</option><option value="flops">算力</option><option value="hccl">HCCL · 集合通信</option></select></label>
-<label>测试档位<select id="level"><option value="quick">快速验证 · 1 次</option><option value="standard">标准测试 · 2 + 5 次</option><option value="stable">稳定性 · 5 + 30 次</option></select></label>
 <label>物理卡号<input id="devices" placeholder="点击上方卡片或输入 8,9"></label>
-<label id="metricBox">测试项目<select id="metric"></select></label>
+<div id="picked" role="status"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
+</div>
+<div id="formPane">
+<div class="field"><div class="row"><h2>测试档位</h2><small id="sampling"></small></div>
+<div class="choices" id="levels"><button data-level="quick">快速</button><button data-level="standard">标准</button><button data-level="stable">稳定性</button></div><div hidden><label>测试档位<select id="level"><option value="quick">快速验证 · 1 次</option><option value="standard">标准测试 · 2 + 5 次</option><option value="stable">稳定性 · 5 + 30 次</option></select></label>
+</div></div>
+<div class="row divider"><small id="summary"></small><button class="link" id="advancedToggle" aria-expanded="false">高级参数 ›</button></div>
+<div id="advanced" hidden><div class="grid"><label id="metricBox">测试项目<select id="metric"></select></label>
 <label id="sizeBox">数据量<input id="size" value="4KB"></label>
 <label>执行模式<select id="execution"><option value="auto">自动 · 原生优先</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">多进程并发</option><option value="native">仅原生 · 不回退</option></select></label>
 <label><span id="capTitle">每组卡数上限</span><input id="concurrency" type="number" min="1" max="256" placeholder="留空使用全部已选卡"></label>
@@ -38,8 +52,9 @@
 <label id="opBox" hidden>算子<select id="op"></select></label>
 <label id="dtypeBox" hidden>数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
 </div><div class="guide"><strong>测试说明</strong><p id="tip"></p><p id="modeTip"></p></div><button class="light" id="reset">恢复推荐参数</button></div>
+</div>
 <div id="yamlPane" hidden>
-<div class="guide"><label class="check"><input id="reuse" type="checkbox">跟随顶部选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div><label>按类型筛选<select id="family"><option value="">所有方案</option><option>H2D</option><option>D2H</option><option>P2P</option><option>HCCL</option></select></label><label>预置模板<select id="template"></select></label>
+<label>按类型筛选<select id="family"><option value="">所有方案</option><option>H2D</option><option>D2H</option><option>P2P</option><option>HCCL</option></select></label><label>预置模板<select id="template"></select></label>
 <div class="guide"><label>硬件规格<select id="profile"></select></label><div class="row"><button class="light" id="manage">管理规格库</button><button id="generate">按规格生成</button></div><small id="matched">先确认方案中的卡号和分组。手工验收线优先。</small></div>
 <div class="row"><label class="upload">导入 Excel<input type="file" id="sheet" accept=".xlsx" hidden></label><button id="editSuite" class="light">选择任务与验收线</button><button id="excel" class="light">导出 Excel</button></div>
 <div id="editor" hidden><p>勾选保留项。时延填上限，带宽和算力填下限。留空只采集。</p><div id="suiteRows"></div>
@@ -47,18 +62,25 @@
 <button id="applySuite">应用到方案</button></div>
 <label>编辑配置 · 执行前请核对设备号<textarea id="yaml" spellcheck="false"></textarea></label>
 <div class="row"><label class="upload">导入 YAML<input id="upload" type="file" accept=".yaml,.yml" hidden></label><button id="download" class="light">保存 YAML</button></div></div>
-<button id="preview">预览执行计划 →</button></div>
-<div class="panel plan"><div class="row"><h2>执行计划</h2><small id="planned"></small></div>
-<pre id="commands">先选择设备并预览，在这里检查实际执行命令。</pre><p id="issues"></p>
-<label class="check"><input type="checkbox" id="confirm" disabled>已获得所选资源使用权，确认按此计划执行</label>
-<button id="start" disabled>开始测试</button></div></div></section>
+<button id="saveProject" class="light">保存为项目</button></div>
+<aside class="panel plan">
+<div class="row"><h2>本次计划</h2><button class="link" id="showCommands" disabled>查看命令</button></div>
+<div id="planTitle" class="big"></div><p id="planDescription"></p>
+<div class="facts" aria-live="polite"><div><span>执行方式</span><strong id="dispatch"></strong></div><div><span>采样计划</span><strong id="samples"></strong></div><div><span>输出</span><strong id="measurement"></strong></div></div>
+<div id="planned"></div><div id="issues" role="status"></div>
+<div class="row" id="remedies" hidden><button class="link" id="rematch">重新匹配</button><button class="link" data-tab="doctor">环境诊断</button><button class="light" id="preview">重新检查</button></div>
+<div class="foot"><label class="check"><input type="checkbox" id="confirm" disabled><span id="consent">我已获准使用所选设备</span></label>
+<button id="start" disabled>开始测试　→</button><small>启动前复查空闲状态，卡被占用时停止提交</small></div></aside></div>
+<div class="panel recent"><div class="row"><h2>继续上次的工作</h2><button class="link" data-tab="jobs">全部任务 ›</button></div><div id="recentProject"></div><div id="recentJob"></div></div>
+</section>
+<section id="projects" hidden><div id="projectArea"></div></section>
 <section id="accept" hidden>
-<div class="heading"><div><div class="kicker">ACCEPTANCE</div><h1>性能验收报告</h1></div><button class="light" id="refreshRuns">刷新历史</button></div>
+<div class="heading"><div><div class="kicker">ACCEPTANCE</div><h1>手动验收与模板管理</h1></div><button data-tab="projects" class="link">返回项目验收 →</button><button class="light" id="refreshRuns">刷新历史</button></div>
 <div class="split"><div class="panel"><h2>验收范围</h2>
 <label>执行方式<select id="act"><option value="merge">合并历史 · 不占卡</option><option value="test">一键测试 · 全部重测</option><option value="missing">复用历史 · 仅补缺失项</option></select></label>
 <label>目标方案<select id="acceptSuite"></select></label>
 <label>验收规格<select id="acceptProfile"></select></label>
-<label class="check"><input type="checkbox" id="acceptCards">沿用测试中心顶部选卡 <span id="acceptIds"></span></label>
+<label class="check"><input type="checkbox" id="acceptCards">沿用工作台选卡 <span id="acceptIds"></span></label>
 <p id="acceptHint"></p>
 <div id="runList"><h2>历史来源</h2><p>可多选批次和单项。同一原始目录只计一次。请确认主机、版本和拓扑可比。</p>
 <div id="sourceList"></div></div>
@@ -91,12 +113,12 @@
 <button id="acceptStart" disabled>启动并生成报告</button></div>
 </div></div></section>
 <section id="hardware" hidden>
-<div class="heading"><div><div class="kicker">HARDWARE</div><h1>硬件与组网</h1></div><button id="scan">刷新本机探测</button></div>
+<div class="panel" id="machine"><div class="row"><h2>设备状态</h2><small id="machineSummary"></small><button id="scan" class="light">刷新本机探测</button></div><div id="machineCards"></div><small id="machineHint"></small></div>
 <div class="split"><div class="panel"><h2>硬件规格库</h2><p>由用户维护 · 不改变系统配置</p><div class="row"><button id="newBase">新建指标基线</button><button class="light" id="editBase" disabled>编辑当前基线</button></div>
-<label>已保存的规格<select id="library"></select></label>
+<label>已保存的规格<select id="hardwareLibrary"></select></label>
 <div class="row"><label class="upload">导入规格<input type="file" id="importProfile" accept=".yaml,.yml,.xlsx" hidden></label><button id="specFile" class="light">导出规格 / 示例</button></div>
 <p id="saveHint" role="status">可在页面填写常用指标。其他档位可导入 Excel 或 YAML。</p>
-<div id="specInfo"></div><button class="light" id="setDefault">设为推荐规格</button> <button id="useProfile">用于方案与验收</button></div>
+<div id="specInfo"></div><button class="light" id="setDefault">设为推荐规格</button> <button id="useProfile">用于方案与 YAML</button></div>
 <div class="panel"><h2>本机探测</h2><p>设备、驱动拓扑和网卡 · 缺失项显示未知</p><div id="inventory"></div></div></div>
 <div class="panel"><h2>卡组关系矩阵</h2><p id="declared"></p><div id="fabric"></div></div></section>
 <section id="doctor" hidden>
@@ -110,22 +132,9 @@
 <div id="doctorLinks" class="line"></div></div>
 <div class="panel" id="doctorResults" hidden><div class="row"><h2>检查结果</h2><label class="check"><input type="checkbox" id="problems">只看失败和警告</label></div>
 <p id="ready"></p><div id="checks"></div></div></section>
-<section id="jobs" hidden><div class="heading"><div><div class="kicker">TASK MONITOR</div><h1>任务与日志</h1></div><span id="state" class="live"></span></div>
-<div class="panel"><div class="row"><h2 id="task">暂无任务</h2><strong id="progressText"></strong></div>
-<progress id="progress" max="1" value="0"></progress>
-<div class="row"><p id="info">网页任务串行执行，关闭页面不会中止运行。</p><div class="line">
-<button class="light" id="pause" disabled>暂停</button><button class="danger" id="stop" disabled>停止</button></div></div>
-<p>暂停和停止在下一条命令前生效，当前命令会执行完毕。停止后保留已完成结果。</p></div>
-<div class="panel"><div class="row"><h2>运行日志</h2><label class="check"><input type="checkbox" id="follow" checked>跟随最新</label></div>
-<pre id="log"></pre><button id="viewResults" class="light">查看历史报告 →</button></div></section>
-<section id="reports" hidden><div class="heading"><div><div class="kicker">ARCHIVE</div><h1>历史报告</h1></div><button class="light" id="reload">刷新报告</button></div>
-<div class="panel"><input id="search" placeholder="筛选任务目录、日期或报告类型"><div id="history"></div></div></section>
-<section id="compare" hidden><div class="heading"><div><div class="kicker">BASELINE</div><h1>性能基线对比</h1></div></div>
-<div class="panel"><p>选择两个有原始数据的单项报告。按相同规格配对，时延降低和带宽提高均为改善。</p>
-<label>基线批次<select id="base"></select></label><label>当前批次<select id="current"></select></label>
-<label>变化阈值（%）<input id="threshold" type="number" min="0" step="0.1" value="5"></label>
-<button id="diff">生成对比报告</button><div id="compared"></div></div></section>
+<section id="jobs" hidden></section>
 </main></div>
+<dialog id="cmdDialog" aria-label="执行命令"><div class="row"><h2>执行明细</h2><button class="light" id="closeCmd">关闭</button></div><pre id="commands"></pre></dialog>
 <dialog id="baseEditor" aria-labelledby="editorTitle"><form id="baseForm">
 <div class="row"><div><div class="kicker">PERFORMANCE TARGETS</div><h2 id="editorTitle">新建指标基线</h2></div><button type="button" class="light" id="cancelBase">取消</button></div>
 <div class="baseMeta">

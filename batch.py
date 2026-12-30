@@ -31,6 +31,17 @@ FIELDS = {
 }
 
 
+def dump_config(config):
+    """Expand repeated device lists. load_config deliberately rejects YAML aliases."""
+    import yaml
+
+    class SuiteDumper(yaml.SafeDumper):
+        def ignore_aliases(self, data):
+            return True
+
+    return yaml.dump(config, Dumper=SuiteDumper, allow_unicode=True, sort_keys=False)
+
+
 def load_config(path):
     # Accept legacy paths to bundled UBMEM templates without listing duplicates.
     if not path.exists() and path.parent.resolve()==TEMPLATES/'developer' and path.suffix=='.yaml':
@@ -341,8 +352,7 @@ def cli(argv,app):
         prepare(cfg,argparse.Namespace(devices=None,dry_run=True),app)
         if not a.save or a.save.suffix not in ('.yaml','.xlsx'):
             raise ValueError('请用 --save 指定新的 .yaml 或 .xlsx 文件')
-        import yaml
-        content=suites.export(cfg) if a.save.suffix=='.xlsx' else yaml.safe_dump(cfg,allow_unicode=True).encode()
+        content=suites.export(cfg) if a.save.suffix=='.xlsx' else dump_config(cfg).encode()
         with a.save.open('xb') as stream:
             stream.write(content)
         print(a.save)

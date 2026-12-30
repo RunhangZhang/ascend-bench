@@ -32,8 +32,12 @@ from version import VERSION
 BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
+for module in ('projects', 'results'):
+    for extension, mime in [('js','text/javascript'), ('css','text/css')]:
+        asset = f'{module}.{extension}'
+        STATIC['/'+asset] = (asset,mime)
 REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
-DOWNLOADS = {'并发统计.csv','routes.json','acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+DOWNLOADS = {'matrix.csv','并发统计.csv','routes.json','acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
              '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
@@ -69,7 +73,8 @@ class Platform:
         self.peer = peer
         self.doctor_lock = threading.Lock()
         self.lock = threading.RLock()
-        self.child = self.folder = self.preview = None
+        self.child = self.folder = None
+        self.previews = {}
         self.token = secrets.token_urlsafe(32)
         self.session = secrets.token_urlsafe(32)
         self.templates = {p.stem:p.read_text() for p in sorted(batch.TEMPLATES.glob('*.yaml'))}
@@ -115,7 +120,6 @@ class Platform:
     def suite(self,data):
         import base64
         import suites
-        import yaml
         if 'file' in data:
             cfg=suites.read(base64.b64decode(data['file'],validate=True))
         else:
@@ -147,14 +151,14 @@ class Platform:
                 if kind=='hccl':
                     ranks=task.get('ranks')
                     if ranks in (16,32):
-                        raise ValueError('整机或双机 HCCL 请关闭跟随顶部选卡，核对原方案')
+                        raise ValueError('整机或双机 HCCL 请关闭跟随工作台选卡，核对原方案')
                     if ranks!=len(ids) or ids!=sorted(ids,key=int):
                         raise ValueError(f'第 {i} 项 HCCL 需要按升序选择 {ranks} 张卡')
             cfg=suites.select(cfg,list(range(1,len(tasks)+1)),','.join(ids))
         if 'profile' in data:
             cfg.pop('profile',None)
             hardware.attach(cfg,data.get('profile'))
-        text=yaml.safe_dump(cfg,allow_unicode=True,sort_keys=False)
+        text=batch.dump_config(cfg)
         plan=self.plan(text)
         response=dict(yaml=text,rows=suites.flatten(cfg),name=plan['name'])
         if data.get('export'):
@@ -182,6 +186,7 @@ class Platform:
                         cardset(selection)
         name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),bench)
         commands,ids,issues = [],set(),[]
+        tools = set()
         total = 0
         if cfg.get('profile'):
             commands.append(hardware.summary(cfg['profile']))
@@ -194,6 +199,8 @@ class Platform:
                     issues.append('双机任务需要服务启动时明确指定 --peer 对端 IP')
             for job in jobs:
                 ids.update(job[6])
+                if a.kind!='hccl':
+                    tools.add(environment.tool(a.kind,job[1]))
             total += row['planned']
             item=cfg['tests'][row['id']-1]
             if 'target' in item:
@@ -206,7 +213,8 @@ class Platform:
         if not ids<=self.allowed:
             issues.append('超出本服务授权卡组，请核对 --allow-devices')
         return dict(name=name,devices=sorted(ids,key=int),total=total,commands='\n'.join(commands),
-                    issues=issues, tasks=len(tasks))
+                    issues=issues, tasks=len(tasks),
+                    toolIssues=[e for tool in sorted(tools) if (e:=environment.issue(tool))])
 
     def acceptance(self,data):
         import acceptance
@@ -231,7 +239,7 @@ class Platform:
         if not cfg and data.get('profile'):
             ctx['config']=dict(profile=hardware.load(data['profile']))
         if todo:
-            plan=self.prepare(yaml.safe_dump(todo,allow_unicode=True),ctx)
+            plan=self.prepare(batch.dump_config(todo),ctx)
             return dict(note=note,plan=plan)
         folder=acceptance.folder(self.root)
         result=acceptance.write(ctx,folder)
@@ -250,17 +258,22 @@ class Platform:
         plan = self.plan(text)
         with self.lock:
             key = secrets.token_urlsafe(18)
-            self.preview = (key,time.monotonic(),text,plan,context)
+            # Tickets belong to a single frozen plan, not to the last tab to preview.
+            now = time.monotonic()
+            self.previews = {k:v for k,v in self.previews.items() if now-v[0]<=300}
+            if len(self.previews) >= 16:
+                self.previews.pop(next(iter(self.previews)))
+            self.previews[key] = (now,text,plan,context)
             return dict(plan, ticket=key)
 
     def start(self, data):
         with self.lock:
             if self.closed or (self.child and self.child.poll() is None):
                 raise ValueError('已有任务执行中或服务正在退出')
-            if data.get('confirm') is not True or not self.preview or data.get('ticket')!=self.preview[0]:
-                raise ValueError('请先预览并明确确认使用权')
-            _,created,text,plan,context = self.preview
-            self.preview = None
+            key = data.get('ticket')
+            if data.get('confirm') is not True or not isinstance(key,str) or key not in self.previews:
+                raise ValueError('请重新预览并明确确认使用权')
+            created,text,plan,context = self.previews.pop(key)
             if time.monotonic()-created>300 or plan!=self.plan(text):
                 raise ValueError('预览已过期或配置已变化，请重新预览')
             if plan['issues']:
@@ -271,7 +284,8 @@ class Platform:
             folder.mkdir(mode=0o700,parents=True)
             cfg = folder/'suite.yaml'
             cfg.write_text(text)
-            runner.save(folder/'web.json',plan)
+            metadata = {k:context[k] for k in ('project','project_id') if context and k in context}
+            runner.save(folder/'web.json',dict(plan,**metadata))
             env = dict(os.environ, ASCEND_BENCH_CONTROL=str(folder/'control'),
                        ASCEND_BENCH_SCOPE=','.join(plan['devices']))
             extra=[]
@@ -310,6 +324,8 @@ class Platform:
                          'stop':'等待停止'}[action]
             else:
                 state = {0:'完成',2:'设备不可用',130:'已停止'}.get(rc,'失败')
+            if rc is not None and not (folder/'exit.json').exists():
+                runner.save(folder/'exit.json',dict(rc=rc,state=state))
             with (folder/'console.log').open('rb') as f:
                 f.seek(max(0,os.fstat(f.fileno()).st_size-32000))
                 log = f.read().decode(errors='replace')
@@ -354,6 +370,7 @@ class Platform:
     def close(self):
         with self.lock:
             self.closed = True
+            self.previews.clear()
             if self.child and self.child.poll() is None:
                 try:
                     self.control('stop',self.folder.name)
@@ -441,6 +458,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(app.suite(data))
             if url=='/api/doctor':
                 return self.respond(app.doctor(data))
+            if url=='/api/plan':
+                return self.respond(app.plan(data.get('yaml')))
+            if url=='/api/projects':
+                import projects
+                return self.respond(projects.handle(app,data))
+            if url=='/api/results':
+                import results
+                return self.respond(results.handle(app,data))
             if url=='/api/preview':
                 return self.respond(app.prepare(data.get('yaml')))
             if url=='/api/start':

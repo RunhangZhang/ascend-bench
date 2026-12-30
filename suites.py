@@ -196,7 +196,6 @@ def select(cfg,indices,devices=''):
 
 
 def menu(app):
-    import yaml
     paths=sorted(batch.TEMPLATES.glob('*.yaml'))
     for i,path in enumerate(paths,1):
         print(i,path.stem,batch.load_config(path)['name'])
@@ -232,7 +231,7 @@ def menu(app):
         raise ValueError('请指定 .xlsx 或 .yaml 文件')
     import argparse
     batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),app)
-    content=export(cfg) if out.suffix=='.xlsx' else yaml.safe_dump(cfg,allow_unicode=True).encode()
+    content=export(cfg) if out.suffix=='.xlsx' else batch.dump_config(cfg).encode()
     with out.open('xb') as f:
         f.write(content)
     flags=['run',str(out)]

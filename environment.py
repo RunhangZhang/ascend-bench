@@ -74,3 +74,15 @@ def issue(name):
         if standard and standard.is_file() and path.samefile(standard):
             return 'ascend-dmi-ub 必须是独立程序，请勿用 ascend-dmi 代替'
     return ''
+
+
+def cann_identity():
+    """Record the resolved installation and available version, without probing devices."""
+    import diagnostics
+    cann = diagnostics.discover()[0]
+    try:
+        path = str(cann.resolve())
+    except (OSError, RuntimeError):
+        path = str(cann)
+    _, _, version = next(diagnostics.versions(cann))
+    return {'path': path, 'version': '' if version == '未从常用版本文件识别' else version}

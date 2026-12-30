@@ -11,3 +11,5 @@ baselines/
 *.err
 *.xlsx
 *.zip
+
+.ascend-projects/

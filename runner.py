@@ -1,4 +1,5 @@
 import hccl
+import environment
 import dispatch
 import csv, fcntl, json, os, re, shlex, shutil, socket, subprocess, sys, time
 from datetime import datetime
@@ -158,7 +159,6 @@ def run(a,plan,parse,report):
     if dry: return
     checkpoint({d for i in todo for d in job(i)[6]})
     if not collective:
-        import environment
         for name in sorted({environment.tool(*job(i)[:2]) for i in todo}):
             reason=environment.issue(name)
             if reason: raise ValueError(reason)
@@ -179,7 +179,8 @@ def run(a,plan,parse,report):
     if not previous:
         out.mkdir(parents=True,mode=0o700)
         (out/'state').mkdir()
-        save(out/'task.json',dict(host=socket.gethostname(),args=vars(a),scheduler=2))
+        save(out/'task.json',dict(host=socket.gethostname(),args=vars(a),scheduler=2,
+                                  cann=environment.cann_identity()))
         save(out/'plan.json',[vars(a),jobs])
         (out/'environment.txt').write_text(socket.gethostname()+'\n'+check+'\n'+str(os.getenv('ASCEND_HOME_PATH')))
     print('结果目录',out,flush=True)
