@@ -1,6 +1,10 @@
-# Ascend Bench V2.5
+# Ascend Bench V2.5.1
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+
+**V2.5.1 结果校验**　H2D、D2H 时延输出提供设备号时，工具会核对卡号。时延和带宽输出含可识别的传输方向时，工具也会核对方向。发现错卡、方向冲突、同卡同档带宽重复或 UBMEM 带宽数据量不符时，该命令失败。并发测试中任一命令失败，整组不计入性能统计。旧版输出缺少卡号或方向时，仍按计划解析。已有历史结果不会自动重新校验。
+
+**V2.5.1 验证范围**　122 项离线测试通过。回放 74 条历史实机记录，正常数据的解析值保持一致。使用模拟命令完成四卡 H2D、D2H 串行与并发对照，核对 1,248 条正式样本、416 组指标、50 项带宽对照及 156 行并发统计。本次未连接真实 NPU，目标环境的 ascend-dmi 多进程能力仍需实机确认。
 
 **V2.5 验证范围**　119 项离线测试通过。浏览器模拟双卡并发及历史验收，使用模拟命令验证四卡 ACL 串并行对照、十六卡算力与银河 PR 副本回填。未连接真实 NPU。
 
@@ -709,14 +713,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.5.zip*
+ls dist/Ascend-Bench-v2.5.1.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.5.zip.sha256
-unzip Ascend-Bench-v2.5.zip
+sha256sum -c Ascend-Bench-v2.5.1.zip.sha256
+unzip Ascend-Bench-v2.5.1.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run

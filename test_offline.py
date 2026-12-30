@@ -29,6 +29,24 @@ class Tests(unittest.TestCase):
             (('flops','compute','flops','1','fp16',[]),'{"computing_power":{"tflops_fp16":486.5,"tflops_bf16":400}}',486.5)]
         for job,out,want in cases:
             self.assertAlmostEqual(bench.parse(job,out)[0][3],want)
+
+    def test_transfer_identity(self):
+        sample='{"Latency":[{"device_id":"8","type":"Host to Device Test","size":"4096 Bytes","latency":"100 ns"}]}'
+        self.assertEqual(bench.parse(('h2d','default','latency','8',4096),sample)[0][3],100)
+        for kind,card in [('h2d','9'),('d2h','8')]:
+            with self.assertRaises(ValueError):
+                bench.parse((kind,'default','latency',card,4096),sample)
+
+    def test_transfer_bandwidth(self):
+        job=('d2h','acl','bw','8','ladder')
+        sample='Device 8: Ascend\n4096 5 1.0 90\n'
+        with self.assertRaises(ValueError):
+            bench.parse(job,'Host to Device Test\n'+sample)
+        with self.assertRaises(ValueError):
+            bench.parse(job,sample+sample)
+        with self.assertRaises(ValueError):
+            bench.parse(('h2d','ubmem','bw','8',4096),'8 512 1 23.0')
+
     def test_flow(self):
         import subprocess
         def fake(cmd,**kw):

@@ -227,6 +227,22 @@ def plan(a):
     if not jobs: raise ValueError('没有匹配的测试组合')
     return jobs
 
+TRANSFER_DIRECTIONS = {
+    'host to device test':'h2d', 'host to device':'h2d', 'h2d':'h2d',
+    'device to host test':'d2h', 'device to host':'d2h', 'd2h':'d2h',
+}
+
+
+def check_transfer(kind, label):
+    # Some tool versions omit the direction. Reject an explicit conflicting label.
+    if kind not in ('h2d','d2h'):
+        return
+    value=' '.join(str(label).lower().split())
+    reported=TRANSFER_DIRECTIONS.get(value)
+    if reported and reported!=kind:
+        raise ValueError(f'传输方向不一致，计划 {kind}，返回 {reported}')
+
+
 def parse(job,text):
     k,b,m,g,z=job[:5]
     rows=[]
@@ -249,6 +265,10 @@ def parse(job,text):
         entries=obj.get('Latency',obj.get('latency',[])) if isinstance(obj,dict) else obj
         if isinstance(entries,dict): entries=[entries]
         for entry in entries:
+            if k in ('h2d','d2h'):
+                check_transfer(k,entry.get('type',''))
+                if 'device_id' in entry and str(entry['device_id']).strip()!=str(g):
+                    raise ValueError(f"时延设备不一致，计划 {g}，返回 {entry['device_id']}")
             if 'size' in entry and int(str(entry['size']).split()[0])!=z: raise ValueError('返回大小不匹配')
             val,unit=entry['latency'].split()
             rows.append((g,z,'时延',float(val)*{'ns':1,'us':1000,'µs':1000,'ms':1e6}[unit],'ns'))
@@ -264,12 +284,18 @@ def parse(job,text):
     else:
         dev=g if ',' not in g else None
         for line in text.splitlines():
+            check_transfer(k,line)
             a=line.split()
             match=re.match(r'\s*Device\s+(\d+):',line)
             if match: dev=match[1]
             if len(a)<4 or not a[0].isdigit() or not a[1].isdigit(): continue
-            if b=='ubmem': rows.append((a[0],z,'带宽',float(a[3]),'GB/s'))
+            if b=='ubmem':
+                if int(a[1])!=z:
+                    raise ValueError('带宽返回大小不匹配')
+                rows.append((a[0],z,'带宽',float(a[3]),'GB/s'))
             elif dev is not None: rows.append((dev,int(a[0]),'带宽',float(a[2]),'GB/s'))
+        if len({r[:2] for r in rows})!=len(rows):
+            raise ValueError('同卡同档带宽记录重复')
         if set(r[0] for r in rows)!=set(g.split(',')): raise ValueError('设备结果不全，检查原始日志或改用单卡')
     if not rows or any(not math.isfinite(r[3]) or r[3]<=0 for r in rows): raise ValueError('无有效结果')
     return rows

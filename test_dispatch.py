@@ -65,6 +65,23 @@ echo '{"Latency":[{"latency":"125 ns"}]}'
         self.launch(bench.parser_for_tests().parse_args(['retry',str(out),'--yes']))
         self.assertEqual([r[11] for r in insights.load(out)['rows']],['PASS','PASS'])
 
+    def test_misattributed_latency_invalidates_parallel_group(self):
+        # Both subprocesses return card 0 with a successful exit status.
+        tool=self.root/'ascend-dmi'
+        tool.write_text("""#!/bin/sh
+sleep 0.1
+echo '{"Latency":[{"device_id":0,"type":"H2D","latency":"125 ns"}]}'
+""")
+        with self.assertRaises(SystemExit) as error:
+            self.launch()
+        self.assertEqual(error.exception.code,1)
+        out=next((self.root/'out').iterdir())
+        rows=insights.load(out)['rows']
+        self.assertEqual([r[11] for r in rows],['FAIL','FAIL'])
+        self.assertIn('时延设备不一致',rows[1][12])
+        self.assertEqual(len(dispatch.summary(rows)),1)
+        self.assertFalse(acceptance.collect([out])[0]['samples'])
+
     def test_busy(self):
         with patch('runner.snapshot',return_value=self.free.split('| 1')[0]):
             with self.assertRaises(SystemExit) as error:
