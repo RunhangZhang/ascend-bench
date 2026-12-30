@@ -39,11 +39,13 @@ MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
 
 def cardset(value):
+    if value=='all':
+        return set(map(str,range(16)))
     if not value:
         return set()
     parts = value.split(',')
     if len(parts)!=len(set(parts)) or not set(parts)<=set(map(str,range(16))):
-        raise ValueError('授权卡号需为 0–15，逗号分隔且不能重复')
+        raise ValueError('授权卡号需为 all 或 0–15，逗号分隔且不能重复')
     return set(parts)
 
 
@@ -133,6 +135,25 @@ class Platform:
                 item.pop('unit',None)
                 if limit:
                     item.update(target=limit[0],unit=limit[1])
+        if 'selection' in data:
+            ids=data['selection']
+            if not isinstance(ids,list) or not ids or any(type(x)!=str or x not in self.allowed for x in ids):
+                raise ValueError('请选择已授权的设备')
+            cardset(','.join(ids))
+            tasks=suites.flatten(cfg)
+            for i,task in enumerate(tasks,1):
+                kind=task['type']
+                if kind=='p2p' and len(ids)!=2:
+                    raise ValueError(f'第 {i} 项 P2P 需按源卡、目的卡顺序选择两张卡')
+                if kind=='matrix' and len(ids)<2:
+                    raise ValueError(f'第 {i} 项矩阵至少需要两张卡')
+                if kind=='hccl':
+                    ranks=task.get('ranks')
+                    if ranks in (16,32):
+                        raise ValueError('整机或双机 HCCL 请关闭跟随顶部选卡，核对原方案')
+                    if ranks!=len(ids) or ids!=sorted(ids,key=int):
+                        raise ValueError(f'第 {i} 项 HCCL 需要按升序选择 {ranks} 张卡')
+            cfg=suites.select(cfg,list(range(1,len(tasks)+1)),','.join(ids))
         if 'profile' in data:
             cfg.pop('profile',None)
             hardware.attach(cfg,data.get('profile'))
@@ -168,6 +189,8 @@ class Platform:
         if cfg.get('profile'):
             commands.append(hardware.summary(cfg['profile']))
         for a,jobs,row in tasks:
+            devices=a.pair.replace(',', ' → ') if a.kind=='p2p' else row['devices']
+            commands.append(f"{row['name']} · 设备 {devices} · 预热 {a.warmup} · 重复 {a.repeat}")
             commands.append(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
             if a.kind=='hccl' and a.ranks==32:
                 if not self.peer or a.hosts.split(',')[1]!=self.peer:
@@ -180,7 +203,6 @@ class Platform:
                 commands.append(f"验收目标 {item['target']} {item['unit']}")
             elif cfg.get('profile'):
                 commands.extend(hardware.preview(cfg['profile'],jobs))
-            commands.append(f" {row['name']} · 预热 {a.warmup} · 重复 {a.repeat}")
             commands.extend(shlex.join(j[5]) for j in jobs[:50])
             if len(jobs)>50:
                 commands.append(f'仅展示前 50 种，共 {len(jobs)} 种命令')
@@ -420,7 +442,7 @@ def cli(argv):
     parser.add_argument('--developer',action='store_true',help='启用已准备好的 UBMEM 扩展')
     parser.add_argument('--port',type=int,default=8080)
     parser.add_argument('--results',type=Path,default=Path('results'))
-    parser.add_argument('--allow-devices',default='')
+    parser.add_argument('--allow-devices',default='',help='all 授权 0–15，或填写卡号列表如 8,9；默认只读')
     parser.add_argument('--peer',type=ipaddress.IPv4Address)
     args=parser.parse_args(argv)
     if not 0<=args.port<=65535:

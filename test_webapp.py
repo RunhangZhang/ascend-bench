@@ -48,6 +48,53 @@ class WebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.app.start(dict(ticket=plan['ticket'],confirm=True))
 
+    def test_all_is_an_allowlist(self):
+        self.assertEqual(webapp.cardset('all'),set(map(str,range(16))))
+        self.assertEqual(webapp.cardset(''),set())
+        for invalid in ('all,8','8,all','16','-1','1,1'):
+            with self.assertRaises(ValueError):
+                webapp.cardset(invalid)
+        ui=webapp.Platform(self.root,webapp.cardset('all'))
+        text=FREE+'\n| 9 | Ascend | OK |\n| 9 | 42 | task |'
+        with patch('runner.snapshot',return_value=text):
+            self.assertEqual([c['id'] for c in ui.monitor()['cards'] if c['allowed'] and c['idle']],['8'])
+
+    def test_reuse_cards_and_export(self):
+        import base64
+        import suites
+        ui=webapp.Platform(self.root,{'8','9'})
+        data=ui.suite(dict(yaml=ui.templates['p2p_urma_latency_pair'],
+                           selection=['9','8'],export=True))
+        self.assertEqual(suites.read(base64.b64decode(data['file']))['tests'][0]['pair'],'9,8')
+        plan=ui.prepare(data['yaml'])
+        self.assertIn('--ds 9 --dd 8',plan['commands'])
+        self.assertIn('9 → 8',plan['commands'])
+        batch=ui.suite(dict(yaml=ui.templates['quick'],selection=['8','9']))
+        self.assertEqual([r['devices'] for r in batch['rows']],['8,9','8,9'])
+        self.assertEqual(ui.plan(batch['yaml'])['total'],4)
+        matrix=ui.suite(dict(yaml=ui.templates['p2p_urma_bw_matrix'],selection=['8','9']))
+        self.assertEqual(ui.plan(matrix['yaml'])['total'],10)
+        self.assertNotIn('8,9',ui.templates['quick'])
+
+    def test_reuse_invalid(self):
+        ui=webapp.Platform(self.root,{'8','9'})
+        for key,ids in [('quick',[]),('quick',['8','8']),('quick',['7']),('quick','8'),
+                        ('p2p_urma_bw_pair',['8']),('p2p_urma_bw_matrix',['8']),
+                        ('hccl_pair',['9','8']),('hccl_pair',['8']),('hccl_16p',['8','9']),
+                        ('hccl_32p',['8','9'])]:
+            with self.subTest(key=key,ids=ids),self.assertRaises(ValueError):
+                ui.suite(dict(yaml=ui.templates[key],selection=ids))
+
+    def test_all_never_bypasses_live_recheck(self):
+        ui=webapp.Platform(self.root,webapp.cardset('all'))
+        with patch('runner.snapshot',side_effect=[FREE,FREE+'\n| 8 | 42 | task |']),patch('subprocess.Popen') as launch:
+            self.assertTrue(ui.monitor()['cards'][0]['idle'])
+            data=ui.suite(dict(yaml=ui.templates['quick'],selection=['8']))
+            ticket=ui.prepare(data['yaml'])['ticket']
+            with self.assertRaisesRegex(ValueError,'未启动'):
+                ui.start(dict(ticket=ticket,confirm=True))
+            launch.assert_not_called()
+
     def test_control(self):
         with patch('runner.snapshot',return_value=FREE),patch('subprocess.Popen') as launch:
             launch.return_value.poll.return_value=None

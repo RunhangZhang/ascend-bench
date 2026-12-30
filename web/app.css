@@ -63,3 +63,12 @@ summary{cursor:pointer;font-weight:600;font-size:14px}
 #specInfo table{border-collapse:collapse;font-size:13px;width:100%;white-space:nowrap}
 #specInfo td{padding:9px;border-bottom:1px solid #dbe5ea}
 #specInfo tr:first-child{background:#17314b;color:#fff}
+.picker{display:flex;flex-wrap:wrap;align-items:center;gap:12px 22px}
+.picker .line{flex-wrap:wrap;gap:7px;min-width:0}
+.picker button,.picker select,.picker input{padding:8px 11px;margin:0;width:auto;max-width:100%}
+#quantity{width:66px}
+#groupSource,#pickGroup{max-width:min(255px,100%)}
+#picked{margin:12px 0 2px;color:var(--accent);font-weight:600;font-size:14px;overflow-wrap:anywhere}
+#picked.stale{color:#a04316}
+.card.chosen:not(.free){box-shadow:inset 0 0 0 2px #b95621}
+#reuseHint{display:block;margin-top:6px;overflow-wrap:anywhere}

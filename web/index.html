@@ -15,7 +15,13 @@
 <div class="heading"><div><div class="kicker">DEVICE MONITOR</div><h1>设备概览</h1></div>
 <div class="line"><button class="light" id="openDoctor">环境诊断</button><small id="updated"></small><button class="light" id="refresh">刷新设备</button></div></div>
 <div class="panel"><div class="row"><strong id="count">正在读取设备…</strong><span id="mode"></span><span id="scope"></span></div>
-<div id="cards"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
+<div id="cards"></div>
+<div class="picker">
+<div class="line"><button class="light" id="allIdle">全选空闲卡</button><button class="light" id="clearCards">清空</button></div>
+<div class="line"><label for="quantity">数量</label><input id="quantity" type="number" min="1" max="16" value="2"><button id="recommend">推荐空闲卡</button></div>
+<div class="line"><label for="groupSource">拓扑来源</label><select id="groupSource"></select><select id="pickGroup" aria-label="按拓扑组选卡"></select></div>
+</div>
+<div id="picked" role="status"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
 <div class="heading"><div><div class="kicker">BENCHMARK</div><h1>新建测试</h1></div>
 <div class="switch"><button id="formTab" class="selected">参数配置</button><button id="yamlTab">方案与验收</button></div></div>
 <div class="split"><div class="panel">
@@ -30,7 +36,8 @@
 <label id="opBox" hidden>算子<select id="op"></select></label>
 <label id="dtypeBox" hidden>数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
 </div><div class="guide"><strong>测试说明</strong><p id="tip"></p></div><button class="light" id="reset">恢复推荐参数</button></div>
-<div id="yamlPane" hidden><label>按类型筛选<select id="family"><option value="">所有方案</option><option>H2D</option><option>D2H</option><option>P2P</option><option>HCCL</option></select></label><label>预置模板<select id="template"></select></label>
+<div id="yamlPane" hidden>
+<div class="guide"><label class="check"><input id="reuse" type="checkbox">跟随顶部选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div><label>按类型筛选<select id="family"><option value="">所有方案</option><option>H2D</option><option>D2H</option><option>P2P</option><option>HCCL</option></select></label><label>预置模板<select id="template"></select></label>
 <div class="guide"><label>硬件规格<select id="profile"></select></label><div class="row"><button class="light" id="manage">管理规格库</button><button id="generate">按规格生成</button></div><small id="matched">先确认方案中的卡号和分组。手工验收线优先。</small></div>
 <div class="row"><label class="upload">导入 Excel<input type="file" id="sheet" accept=".xlsx" hidden></label><button id="editSuite" class="light">选择任务与验收线</button><button id="excel" class="light">导出 Excel</button></div>
 <div id="editor" hidden><p>勾选保留项。时延填上限，带宽和算力填下限。留空只采集。</p><div id="suiteRows"></div>

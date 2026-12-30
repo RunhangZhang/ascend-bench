@@ -36,7 +36,7 @@ function tab(id){
 }
 for(const b of document.querySelectorAll('nav button')) b.onclick=run(()=>tab(b.dataset.tab));
 function invalidate(){
- previewSeq++;ticket=null;
+ previewSeq++;ticket=null;plannedIds=[];
  $('commands').textContent='请预览并检查实际执行命令。';
  $('planned').textContent='';$('issues').textContent='';
  $('confirm').checked=false;$('confirm').disabled=true;$('start').disabled=true;
@@ -89,13 +89,78 @@ $('upload').onchange=run(async()=>{
  if(f.size>262144)throw Error('配置超过 256 KiB');
  $('yaml').value=await f.text();invalidate();
 });
-$('download').onclick=()=>{
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('yaml').value],{type:'text/yaml'}));
+$('download').onclick=run(async()=>{
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([await effectiveYaml()],{type:'text/yaml'}));
  a.download='suite.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
-};
+});
 function selected(){return $('devices').value.split(',').map(x=>x.trim()).filter(Boolean);}
+let topology=[],groupSeq=0,plannedIds=[];
+function selectCards(ids){
+ recommended=false;
+ $('devices').value=ids.join(',');
+ invalidate();highlight();
+}
 function highlight(){
- for(const b of $('cards').children)b.classList.toggle('chosen',!yamlMode&&selected().includes(b.dataset.id));
+ const ids=selected(),bad=ids.filter(id=>!available.includes(id));
+ for(const b of $('cards').children){
+  const on=ids.includes(b.dataset.id);
+  b.classList.toggle('chosen',on);b.setAttribute('aria-pressed',String(on));
+  b.disabled=!on&&!available.includes(b.dataset.id);
+ }
+ $('picked').textContent='已选 '+ids.length+' 张'+(ids.length?' · '+ids.join(', '):'')+
+  (bad.length?'　不可用或未授权：'+bad.join(', ')+'，请重新选卡。':'');
+ $('picked').classList.toggle('stale',!!bad.length);
+ $('allIdle').disabled=!available.length;
+ $('clearCards').disabled=!ids.length;
+ $('recommend').disabled=!available.length;
+ const follow=$('reuse').checked;
+ $('groupIds').disabled=follow;
+ $('reuseHint').textContent=follow?'预览、执行和导出使用顶部卡号 '+(ids.join(', ')||'（未选）')+'。下方原配置保持不变。':'使用方案中保存的卡号。';
+}
+$('allIdle').onclick=()=>selectCards(available);
+$('clearCards').onclick=()=>selectCards([]);
+$('recommend').onclick=run(async()=>{
+ const n=Number($('quantity').value);
+ if(!Number.isInteger(n)||n<1||n>16)throw Error('数量应为 1 至 16 的整数');
+ if(n>available.length)throw Error('只有 '+available.length+' 张已授权空闲卡，原选择未更改。');
+ selectCards(available.slice(0,n));
+});
+function renderGroups(){
+ const picker=$('pickGroup');
+ picker.replaceChildren(new Option(topology.length?'选择完整卡组':'未配置分组',''));
+ topology.forEach((ids,i)=>{
+  const free=ids.filter(x=>available.includes(x)).length;
+  const opt=new Option('组 '+(i+1)+' · '+ids.join(',')+' ('+free+'/'+ids.length+' 可用)',String(i));
+  opt.disabled=free!==ids.length;picker.add(opt);
+ });
+ picker.disabled=!topology.length;
+}
+async function readGroups(){
+ const seq=++groupSeq,name=$('groupSource').value;
+ topology=[];renderGroups();
+ if(!name)return;
+ const data=await api('profiles',{name});
+ if(seq!==groupSeq)return;
+ topology=(data.profile.groups||'').split(';').filter(Boolean).map(g=>g.split(','));
+ renderGroups();
+}
+$('groupSource').onchange=run(readGroups);
+$('pickGroup').onchange=run(async()=>{
+ const picker=$('pickGroup'),ids=topology[picker.value];picker.value='';
+ if(!ids)return;
+ if(ids.some(id=>!available.includes(id)))throw Error('该组含不可用设备，请刷新');
+ selectCards(ids);
+});
+$('reuse').onchange=()=>{invalidate();highlight();};
+function binding(){
+ if(!$('reuse').checked)return {};
+ const ids=selected();
+ if(!ids.length||ids.some(id=>!available.includes(id)))throw Error('请先在顶部选择可用设备');
+ return {selection:ids};
+}
+async function effectiveYaml(){
+ if(!yamlMode||!$('reuse').checked)return build();
+ return (await api('suite',{yaml:build(),...binding()})).yaml;
 }
 $('devices').oninput=()=>{recommended=false;highlight();};
 function build(){
@@ -123,21 +188,30 @@ async function devices(){
  const d=await api('devices');
  available=d.cards.filter(c=>c.idle&&c.allowed).map(c=>c.id);
  $('updated').textContent='更新于 '+d.updated;
- $('count').textContent=d.cards.length+' 张 NPU · '+d.cards.filter(x=>x.idle).length+' 张健康空闲';
+ $('count').textContent=d.cards.length+' 张 NPU · '+d.cards.filter(x=>x.idle).length+' 张健康空闲 · '+available.length+' 张可选';
  $('message').textContent=d.error||'仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。';
  $('cards').replaceChildren(...d.cards.map(c=>{
   const b=document.createElement('button');b.className='card '+(c.idle&&c.allowed?'free':c.state.includes('占用')?'busy':'');
   b.textContent='NPU '+c.id;b.dataset.id=c.id;b.disabled=!(c.idle&&c.allowed);
   const s=document.createElement('span');s.textContent=c.idle&&!c.allowed?'空闲 · 未授权':c.state;b.append(s);
-  b.onclick=()=>{recommended=false;if(yamlMode)switchMode(false);let ids=selected();ids=ids.includes(c.id)?ids.filter(x=>x!==c.id):ids.concat(c.id);
-   $('devices').value=ids.join(',');highlight();invalidate();};
+  b.onclick=()=>{
+   const ids=selected();
+   selectCards(ids.includes(c.id)?ids.filter(x=>x!==c.id):ids.concat(c.id));
+  };
   return b;
- }));highlight();
+ }));highlight();renderGroups();
+ if(plannedIds.some(x=>!available.includes(x))){
+  invalidate();$('issues').textContent='计划中的设备已不可用，请重新预览。';
+ }
 }
 $('refresh').onclick=run(devices);
 $('preview').onclick=run(async()=>{
  invalidate();const seq=previewSeq;
- const p=await api('preview',{yaml:build()});if(seq!==previewSeq)return;
+ const yaml=await effectiveYaml();if(seq!==previewSeq)return;
+ const p=await api('preview',{yaml});if(seq!==previewSeq)return;
+ const unavailable=p.devices.filter(id=>!available.includes(id));
+ if(unavailable.length&&!p.issues.length)p.issues.push('设备 '+unavailable.join(', ')+' 不空闲或状态未知，请刷新后重试。');
+ plannedIds=p.issues.length?[]:p.devices;
  $('commands').textContent=p.commands;
  $('planned').textContent=p.tasks+' 项 · '+p.total+' 条正式命令';
  $('issues').textContent=p.issues.join('\n');
@@ -210,7 +284,7 @@ async function init(){
  $('devHint').textContent=settings.developerIssue||(enabled?'UBMEM 扩展已就绪。':'标准模式不需要 UBMEM 扩展。开发者请在 Ascend-DMI/bin 准备 ascend-dmi-ub 后，用 web --developer 启动。');
  $('gate').hidden=true;$('shell').hidden=false;
  $('version').textContent='v'+settings.version;
- $('scope').textContent=settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
+ $('scope').textContent=settings.allowed.length===16?'授权范围 · 0–15':settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
  refreshProfiles(settings.profiles,settings.preferred);fillTemplates('quick');
  list('op',['all_reduce','reduce_scatter','reduce_scatterv','reduce','all_gather','all_gatherv','alltoall','alltoallv','alltoallvc','broadcast','scatter']);
  configure();await poll();
@@ -295,7 +369,7 @@ $('applySuite').onclick=run(async()=>{
   if(!limit.validity.valid)throw Error('请输入有效目标值');
   indices.push(+check.value);limits.push(limit.value?[Number(limit.value),row.lastChild.value]:null);
  }
- const data=await api('suite',{yaml:$('yaml').value,indices,limits,devices:$('groupIds').value.trim()});
+ const data=await api('suite',{yaml:$('yaml').value,indices,limits,devices:$('reuse').checked?'':$('groupIds').value.trim()});
  $('yaml').value=data.yaml;closeSuite();invalidate();
 });
 $('sheet').onchange=run(async()=>{
@@ -308,7 +382,7 @@ $('sheet').onchange=run(async()=>{
  closeSuite();$('yaml').value=data.yaml;editSuite(data);
 });
 $('excel').onclick=run(async()=>{
- const data=await api('suite',{yaml:$('yaml').value,export:true});
+ const data=await api('suite',{yaml:$('yaml').value,export:true,...binding()});
  const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(data.file),c=>c.charCodeAt(0))]));
  a.download='suite.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
@@ -323,10 +397,11 @@ function fillTemplates(key){
 }
 $('family').onchange=()=>fillTemplates();
 function refreshProfiles(names,name){
- for(const id of ['library','profile']){
-  list(id,[['','不使用规格 · 可下载示例'],...names]);
+ for(const id of ['library','profile','groupSource']){
+  list(id,[['',id==='groupSource'?'选择硬件规格':'不使用规格 · 可下载示例'],...names]);
   $(id).value=name;
  }
+ readGroups().catch(e=>alertBox(e.message));
 }
 async function refreshHardware(){
  const name=$('library').value;
@@ -362,7 +437,7 @@ async function refreshHardware(){
 }
 $('setDefault').onclick=run(async()=>{
  const name=$('library').value;
- await api('profiles',{name,default:name});$('profile').value=name;invalidate();await refreshHardware();
+ await api('profiles',{name,default:name});$('groupSource').value=name;await readGroups();$('profile').value=name;invalidate();await refreshHardware();
 });
 $('library').onchange=$('scan').onclick=run(refreshHardware);
 $('manage').onclick=run(()=>{$('library').value=$('profile').value;return tab('hardware');});
