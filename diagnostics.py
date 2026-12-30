@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from version import VERSION
+import ub
 
 def executable(path):
     return path.is_file() and os.access(path, os.X_OK)
@@ -107,6 +108,7 @@ def doctor(a):
                 break
         else:
             yield 'INFO', label, '未从常用版本文件识别'
+    cards = []
     try:
         r = subprocess.run(['npu-smi','info'], capture_output=True, text=True,
                            errors='replace', timeout=15)
@@ -130,6 +132,8 @@ def doctor(a):
                 binaries.append(Path(path))
             yield 'PASS' if path else 'FAIL', name, path or '检查 Toolbox 环境和 PATH'
     if a.target in ('all','hccl'):
+        if not a.skip_ub:
+            yield from ub.inventory([row[1].split()[-1] for row in cards], a.required_ports)
         for path in [mpi/'bin/mpirun'] + [root/'bin'/(op+'_test') for op in hccl.OPS]:
             if executable(path):
                 binaries.append(path)
@@ -139,17 +143,19 @@ def doctor(a):
     yield from libraries(cann, mpi, a.target, binaries)
 
 RULES = [
-    (r'retcode\s*:\s*(?!0\b)\d+|hccl_op_base execute failed', 'HCCL', '对照首个失败 Rank 的 plog，核对算子、模式和通信配置'),
+    (r'retcode\s*:\s*(?!0\b)\d+|hccl_op_base execute failed', 'HCCL', '对照首个失败 Rank 的 plog、通道超时与链路证据；仅有 retcode 9 不能断定链路故障'),
     (r'error while loading shared libraries|cannot open shared object file', '动态库', '检查缺失库及 LD_LIBRARY_PATH'),
     (r'MPI_ABORT|BAD TERMINATION|execvp error', 'MPI', '核对各 Rank 首条错误、MPI 路径与执行权限'),
-    (r'timed? out|timeoutexpired|connection refused', '连接或超时', '检查节点地址、通信网卡、端口与超时设置'),
+    (r'timed?\s+out|(?<![A-Za-z0-9_])timeout\b(?!\s*=)|timeoutexpired|connection refused', '连接或超时', '检查节点地址、通信网卡、端口、通道建链及超时设置'),
+    (r'link status:\s*DOWN|port_link:\s*no link|link_down_err\s*[:=]\s*0x[1-9a-f]', 'UB 链路', '设备侧 UB 链路未 UP，检查光模块、线缆与交换机端口；结合 plog 通道超时与 retcode 综合判定'),
     (r'device (?:is )?busy|BUSY_ABORT', '占用', '核对调度与 npu-smi info，等待资源空闲'),
     (r'check_result\s*[:=]\s*fail|^\s*\d+\s*\|.*\|\s*fail|校验失败', '校验', '检查输入、数据类型和算子结果'),
     (r'size out of range|档位不符', '数据量', '核对支持范围和实际输出档位'),
     (r'\[FAIL\]|\berror\b|\bfailed\b|Traceback', '其他异常', '查看上下文及对应 stderr'),
 ]
 
-def diagnose(path):
+def diagnose(path, report=None):
+    evidence = {}
     if path.is_file():
         files = [path]
     elif path.is_dir():
@@ -173,17 +179,21 @@ def diagnose(path):
                         yield 'FAIL', f'{f} 第{i}项', f'{r[13]} {r[12]}'[:350]
                 continue
             for n,line in enumerate(stream,1):
+                for signal, regex in ub.SIGNALS.items():
+                    if signal not in evidence and regex.search(line):
+                        evidence[signal] = f'{f}:{n}'
                 for pattern,kind,hint in RULES:
                     if re.search(pattern,line,re.I):
                         if kind not in seen:
                             seen.add(kind)
                             yield 'FAIL', f'{f}:{n} · {kind}', line.strip()[:240]+' → '+hint
                         break
+    yield from ub.correlate(evidence, report)
     yield 'INFO', '扫描文件数', str(len(files))+'，未匹配规则不代表测试通过'
 
 def export(folder, name, rows):
     folder.mkdir(parents=True, exist_ok=True)
-    doc = dict(version=VERSION, command=name, checks=rows)
+    doc = dict(timestamp=datetime.now().astimezone().isoformat(), version=VERSION, command=name, checks=rows)
     (folder/(name+'.json')).write_text(json.dumps(doc, ensure_ascii=False, indent=2),encoding='utf8')
     body = ''.join('<tr>'+''.join('<td>'+html.escape(str(v))+'</td>' for v in row)+'</tr>' for row in rows)
     header = f'Ascend Bench {VERSION} · {name}'
@@ -200,10 +210,19 @@ def cli(argv):
         p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
         p.add_argument('--mpi-home')
         p.add_argument('--hccl-dir')
+        group = p.add_mutually_exclusive_group()
+        group.add_argument('--skip-ub', action='store_true')
+        group.add_argument('--ub-required', help='所有卡必需的端口，例如 1:0,1:1')
+        group.add_argument('--ub-config', type=Path, help='按卡指定必需端口的 JSON')
     else:
         p.add_argument('path', type=Path)
+        p.add_argument('--doctor-report', type=Path)
     a = p.parse_args(argv[1:])
-    rows = list(doctor(a) if name=='doctor' else diagnose(a.path))
+    if name == 'doctor':
+        if a.target not in ('all','hccl') and (a.ub_required or a.ub_config):
+            p.error('UB 检查仅适用于 all 和 hccl')
+        a.required_ports = ub.requirements(a.ub_config, a.ub_required)
+    rows = list(doctor(a) if name=='doctor' else diagnose(a.path, a.doctor_report))
     for row in rows:
         print(*row, sep='  ')
     folder = a.output or Path('reports')/datetime.now().strftime(name+'-%Y%m%d-%H%M%S-%f')

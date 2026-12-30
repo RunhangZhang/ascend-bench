@@ -84,3 +84,39 @@ class Diagnostics(unittest.TestCase):
     def test_saved_failures(self):
         (self.folder/'rows.json').write_text(json.dumps([[None]*11+['FAIL','timeout','job.log']]))
         self.assertIn('timeout',next(diag.diagnose(self.folder))[2])
+
+    def test_channel_timeout_and_link(self):
+        # Anonymized synthetic samples: timeout must not fall into the generic rule,
+        # and UB link-down evidence must not be silently ignored.
+        channel = ('[ERROR] HCCL(1,test):[my_rank.cc:1317] [InitChannelStage][Timeout] '
+                   'wait channel ready timeout after 120 sec, channelNum[15]\n')
+        link = ('dev0 u1p0: link status: DOWN\n'
+                'port_link: no link\nlink_down_err: 0x302\n')
+        (self.folder/'channel.log').write_text(channel)
+        (self.folder/'link.txt').write_text(link)
+        with patch('subprocess.run', side_effect=AssertionError):
+            rows = list(diag.diagnose(self.folder))
+        by_name = {r[1]: r for r in rows}
+        channel_key = next(k for k in by_name if k.endswith('channel.log:1 · 连接或超时'))
+        link_key = next(k for k in by_name if k.endswith('link.txt:1 · UB 链路'))
+        self.assertIn('通道建链', by_name[channel_key][2])
+        self.assertIn('UB 链路', by_name[link_key][2])
+
+    def test_retcode_hint_caution(self):
+        (self.folder/'retcode.log').write_text(
+            'hccl interface return err ./opbase_test/hccl_test.cc:135, retcode: 9\n')
+        with patch('subprocess.run', side_effect=AssertionError):
+            rows = list(diag.diagnose(self.folder))
+        self.assertEqual(rows[0][0], 'FAIL')
+        self.assertIn('不能断定链路故障', rows[0][2])
+
+    def test_normal_log_no_false_positive(self):
+        # Anonymized passing sample: no category should be flagged, including
+        # an harmless HCCL_CONNECT_TIMEOUT export line in shell traces.
+        (self.folder/'pass.log').write_text(
+            '+ export HCCL_CONNECT_TIMEOUT=120\n'
+            'the minbytes is 1024, maxbytes is 4096\n'
+            '4096 | 30.87 | 0.13270 | success\n')
+        with patch('subprocess.run', side_effect=AssertionError):
+            rows = list(diag.diagnose(self.folder))
+        self.assertEqual(rows, [('INFO', '扫描文件数', '1，未匹配规则不代表测试通过')])

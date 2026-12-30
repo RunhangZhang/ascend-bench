@@ -1,8 +1,8 @@
-# Ascend Bench V1.6
+# Ascend Bench V1.6.1
 
 用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V1.6 完成离线回归和历史日志回放，未新增真机测量。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
+**验证范围**　V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
 
 ## 获取源码
 
@@ -26,9 +26,9 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V1.6 环境自检
+## 环境自检
 
-换机器后先运行 doctor。它只检查本机，不启动打流、不连接对端、不安装依赖、不改系统配置。无需 32 卡。仅做离线分析可直接使用下一节的 diagnose。
+换机器后先运行 doctor。它只检查本机，不启动打流、不连接对端、不安装依赖、不改系统配置。无需 32 卡。仅做离线分析可直接使用 diagnose。
 
 ```bash
 ./ascend-bench --version
@@ -51,6 +51,50 @@ python3 -m pip install -r requirements.txt
 - CANN 搜索 ASCEND_HOME_PATH、ASCEND_TOOLKIT_HOME、ASCEND_HOME 和 /usr/local/Ascend 下常用目录。HCCL 从各目录的 tools/hccl_test 查找。MPI 优先 MPI_HOME 或默认 /usr/local/mpich，其后才尝试 PATH。显式参数优先于 BENCH_MPI_HOME、BENCH_HCCL_DIR，后两者优先于自动发现。实际 hccl 命令共用发现逻辑。使用多套环境时请核对 --dry-run 的路径，避免误用 Open MPI。
 - 通过 LD_LIBRARY_PATH 和常用目录查找动态库。如有 readelf，还会静态检查工具的 ELF 直接依赖。未完整模拟加载器缓存、RUNPATH 或传递依赖，找不到库时给出 WARN，找到文件也不能保证 ABI 兼容。
 - 启动器会加载上文列出的环境脚本。如果脚本本身报错，可运行 `python3 bench.py doctor` 核对当前 shell 环境。
+
+## UB 链路检查与 HCCL 关联诊断
+
+`doctor` 的 all 和 hccl 目标自动从本机 npu-smi 枚举设备，用 hccn_tool 逐卡只读查询 u1 p0、u1 p1，分别记为 `1:0`、`1:1`。每个端口最多等待 4 秒，整轮链路查询预算 60 秒。NPU 健康、空闲与链路 UP 是三个独立状态。
+
+```bash
+# 先观察所有默认端口
+./ascend-bench doctor --target hccl --output reports/observe
+
+# 仅在实际组网要求每张卡这两个端口都 UP 时使用
+./ascend-bench doctor --target hccl --ub-required 1:0,1:1 --output reports/required
+
+# 端口要求因卡而异时用配置文件。* 是默认值，卡号覆盖默认值，空数组表示没有必需端口
+echo '{"*":["1:0"],"0":["1:0","1:1"],"1":[]}' > ub-ports.json
+./ascend-bench doctor --target hccl --ub-config ub-ports.json --output reports/per-card
+
+# 仅检查软件和 NPU 状态
+./ascend-bench doctor --target hccl --skip-ub
+```
+
+三个 UB 参数互斥。配置中额外指定的 unit:port 也会查询。默认端口即使未列为必需也会出现在报告中。
+
+| 端口结果 | 报告状态 | 如何处理 |
+| --- | --- | --- |
+| UP | PASS | 已检测到链路 |
+| DOWN，观察端口 | INFO | 确认是否实际使用 |
+| DOWN，必需端口 | FAIL | 检查对应端口、线缆、对端及组网配置 |
+| UNKNOWN | WARN | 检查 hccn_tool、权限、输出格式或超时 |
+
+报告包含每卡每端口结果及 UP、DOWN、UNKNOWN 计数。没有发现设备时请先检查 npu-smi。退出码 0 仍可能有 WARN 或观察端口 DOWN，验收时请核对期望端口数量与 UNKNOWN 数量。
+
+### 将日志与链路快照一起分析
+
+```bash
+./ascend-bench diagnose /path/to/one-run \
+  --doctor-report reports/required/doctor.json --output reports/triage
+```
+
+将同一节点、同一轮任务的算子输出、plog 和可选链路文本放到独立目录。分析只读文件，不会再次查询设备。报告会标注快照时间及证据来源。
+
+- 只有 `retcode: 9` 时提示缺少通道超时证据。
+- 同时出现建链超时，但缺少链路 DOWN 证据时，建议核对实际通信端口。
+- 再出现 `link status: DOWN`、`port_link: no link` 或快照中的必需端口 DOWN 时，提示优先核查 UB。快照中的观察端口 DOWN 不参与推断。原始文本没有端口角色，需人工核实。
+- 工具按输入集合关联线索，不自动匹配节点、时间窗口或 Rank。当前 UP 不能排除历史故障，当前 DOWN 也不能证明历史根因。避免将不同批次混入同一目录。
 
 ## 离线诊断历史日志
 
@@ -78,14 +122,14 @@ bash package.sh
 
 ```bash
 bash package.sh
-ls dist/Ascend-Bench-v1.6.zip*
+ls dist/Ascend-Bench-v1.6.1.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.6.zip.sha256
-unzip Ascend-Bench-v1.6.zip
+sha256sum -c Ascend-Bench-v1.6.1.zip.sha256
+unzip Ascend-Bench-v1.6.1.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
