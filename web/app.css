@@ -72,3 +72,18 @@ summary{cursor:pointer;font-weight:600;font-size:14px}
 #picked.stale{color:#a04316}
 .card.chosen:not(.free){box-shadow:inset 0 0 0 2px #b95621}
 #reuseHint{display:block;margin-top:6px;overflow-wrap:anywhere}
+#baseEditor{width:min(850px,95vw);max-height:92vh;border:0;border-radius:15px;color:#193750;padding:0;box-shadow:0 16px 80px #0c1b3b44}
+#baseEditor::backdrop{background:#0a233a80}
+#baseForm{padding:22px 26px 0}
+.baseMeta,.baseRow{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;margin-top:14px}
+.baseRow{grid-template-columns: minmax(215px,2fr) 1fr .65fr 1.25fr;align-items:center;padding:8px 10px;margin:0;border-bottom:1px solid #deeaed}
+.baseRow input{margin:0;padding:7px}
+.baseRow label,.baseMeta label{min-width:0}
+.baseRow:has(:checked){background:#edf9f6}
+.baseRow output{font-size:13px;overflow-wrap:anywhere;font-weight:600;color:#006d65}
+.baseHead{background:#17334d;color:white;font-size:13px}
+.baseFoot{position:sticky;bottom:0;padding:12px 0;background:white;border-top:1px solid #c8dcde}
+#baseError{color:#a03319;font-size:14px}
+#baseRows small{display:block;font-weight:400}
+#newBase,#editBase{margin-bottom:12px}
+@media(max-width:650px){#baseForm{padding:16px 12px 0}.baseRow{grid-template-columns:1fr .8fr 1fr;gap:8px}.baseRow label{grid-column:1/-1}.baseHead{display:none}.baseMeta{grid-template-columns:1fr 1fr}.baseMeta label:first-child{grid-column:1/-1}}

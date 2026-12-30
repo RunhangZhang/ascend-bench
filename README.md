@@ -1,6 +1,8 @@
-# Ascend Bench V2.2.1
+# Ascend Bench V2.2.2
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+
+**V2.2.2 验证范围**　89 项离线测试通过。浏览器在模拟设备上验证了新建基线、保存、重新加载、另存和验收线匹配。本版未在真实 NPU 上复测。
 
 **V2.1 验证范围**　Linux 实机 73 项自动化测试通过。Shell 和 Web HTTP 接口在一张卡上分别执行 4KB H2D、D2H 时延各一次，验证 Excel 导入、达标与未达标两种判定、报告下载及授权卡组限制。浏览器交互用模拟设备验证。本轮只验证功能，未建立性能基线。
 
@@ -28,7 +30,34 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
-## V2.2.1 在 Web 页面选卡
+## V2.2.2 在页面填写验收基线
+
+标准模式可直接填写 11 个常用指标，开发者模式额外提供 3 个 P2P UBMEM 指标。编辑规格无需占卡。在仓库目录执行以下命令，然后按 [Web 测试平台](#web-测试平台) 的说明登录。
+
+```bash
+./ascend-bench web --port 8080
+```
+
+未指定授权卡号时可以管理规格和预览测试。要执行测试，请按实际分配的卡号重新启动服务。
+
+进入 **硬件与组网 → 新建指标基线**，填写规格名称，确认每机卡数和节点数。勾选指标后填入基线值和比例，页面会显示验收线。默认比例为 100%，无预设性能数值。点击「保存到规格库」，再点「用于方案与验收」，选择测试模板并点击「按规格生成」。
+
+| 常用指标 | 匹配档位 | 方向 |
+|---|---|---|
+| H2D、D2H ACL 带宽 | 单卡 32 MB 阶梯档 | GB/s 下限 |
+| H2D、D2H 时延 | 单卡 4 KB | ns 上限 |
+| P2P URMA 单向、双向带宽及时延 | 带宽 4 MB，时延 4 KB | GB/s 下限、ns 上限 |
+| FP16、BF16 算力 | 单卡 | TFLOPS 下限 |
+| 16 卡 FP32 AllReduce 时延 | AIV、CCU 各 4 KB，默认迭代设置 | μs 上限 |
+| P2P UBMEM 单向、双向带宽及时延 | 开发者模式，4 KB | GB/s 下限、ns 上限 |
+
+例如带宽基线 100 GB/s、比例 90% 对应下限 90 GB/s，时延基线 2000 ns、比例 110% 对应上限 2200 ns。只匹配相应档位，其他数据量需另设规则。自动阶梯按实测档位匹配。任务中已手填的验收线优先。
+
+在规格库中选中规格并点「编辑当前基线」。修改名称可另存，覆盖原规格需确认。取消勾选会移除对应的常用规则，其他自定义规则保留。Excel 和 YAML 仍可导入。这里维护的是规格验收线，历史报告间的「基线对比」保持独立。
+
+![模拟环境填写基线示例](docs/editor.png)
+
+## 在 Web 页面选卡
 
 如果当前操作者获准使用本机全部 16 张卡，启动时可一次授权整个范围。共享服务器上仅获分配部分设备时请改用 `--allow-devices 8,9` 等明确列表。省略授权参数仍是只读预览模式。
 
@@ -51,7 +80,7 @@ python3 -m pip install -r requirements.txt
 
 选卡变化会使旧预览失效。已选设备变忙时不会替换成其他设备。启动前服务会重新获取设备状态，每条预热和正式命令前也会检查。检查无法覆盖两次采样之间的状态变化，也无法识别所有尚未绑定设备的启动中作业，请先核实调度和使用权。
 
-本版通过 86 项离线测试。浏览器模拟验证了全选、清空、定量推荐、拓扑组选卡、方案和导出联动，以及预览后设备变忙时拒绝启动。未连接真实 NPU。
+V2.2.1 通过 86 项离线测试。浏览器模拟验证了全选、清空、定量推荐、拓扑组选卡、方案和导出联动，以及预览后设备变忙时拒绝启动。未连接真实 NPU。
 
 ![模拟环境下按组选择四卡并预览 P2P 矩阵](docs/picker.png)
 
@@ -516,14 +545,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.2.1.zip*
+ls dist/Ascend-Bench-v2.2.2.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.2.1.zip.sha256
-unzip Ascend-Bench-v2.2.1.zip
+sha256sum -c Ascend-Bench-v2.2.2.zip.sha256
+unzip Ascend-Bench-v2.2.2.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run

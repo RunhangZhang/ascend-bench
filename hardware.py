@@ -176,6 +176,10 @@ def save(raw,replace=False):
             path=Path(d)/'profile.yaml'
             path.write_bytes(raw)
             p=check(batch.load_config(path))
+    return store_profile(p,replace)
+
+
+def store_profile(p,replace):
     folder=library()
     folder.mkdir(parents=True,exist_ok=True,mode=0o700)
     path=folder/(p['name']+'.json')
@@ -303,3 +307,61 @@ def preferred(name=None):
         return value if value in names() else ''
     except FileNotFoundError:
         return ''
+
+
+def presets(developer=False):
+    """Named rules shared by the Web editor and the existing profile matcher."""
+    items={}
+    def add(key,label,kind,backend,metric,size,unit,**extra):
+        items[key]=dict(label=label,rule=dict(type=kind,backend=backend,metric=metric,
+                                           size=size,unit=unit,**extra))
+    for k in ('h2d','d2h'):
+        add(k+'_bw',k.upper()+' · ACL 阶梯带宽',k,'acl','bw','32MB','GB/s',scope='single')
+        add(k+'_lat',k.upper()+' · 单卡时延',k,'default','latency','4KB','ns',scope='single')
+    for transport in (['urma','ubmem'] if developer else ['urma']):
+        for direction in ('单向','双向'):
+            add(transport+('_uni' if direction=='单向' else '_bi'),
+                'P2P · '+transport.upper()+' '+direction+'带宽','p2p',transport,'bw',
+                '4MB' if transport=='urma' else '4KB','GB/s',item=direction)
+        add(transport+'_lat','P2P · '+transport.upper()+' 时延','p2p',transport,'latency','4KB','ns')
+    for dtype in ('fp16','bf16'):
+        add(dtype,'单卡算力','flops','compute','flops',dtype,'TFLOPS',scope='single')
+    for mode in ('aiv','ccu_sched'):
+        add(mode,'16P FP32 AllReduce · '+('AIV' if mode=='aiv' else 'CCU')+' 时延',
+            'hccl',mode,'all_reduce','4KB','us',scope='16P fp32',item='时延')
+    return items
+
+
+def editable(p,developer=False):
+    catalog=presets(developer)
+    selected={}
+    kept=[]
+    for rule in p.get('rules',[]):
+        spec={k:v for k,v in rule.items() if k not in ('expected','percent')}
+        key=next((k for k,v in catalog.items() if v['rule']==spec),None)
+        if key is None:
+            kept.append(rule)
+        else:
+            selected[key]=dict(expected=rule['expected'],percent=rule.get('percent',100))
+    return selected,kept
+
+
+def save_baselines(data,developer=False):
+    original=data.get('original')
+    if original is not None:
+        if not isinstance(original,dict) or original!=load(original.get('name')):
+            raise ValueError('原规格已变更，请重新打开后编辑')
+    values=data.get('values')
+    if not isinstance(values,dict) or not values:
+        raise ValueError('请至少选择一个指标并输入基线值')
+    p=dict(original or {},name=data.get('name'),cards=data.get('cards'),nodes=data.get('nodes'))
+    for key in ('chip','fabric','groups'):
+        p[key]=data.get(key,'')
+    _,p['rules']=editable(original or {},developer)
+    catalog=presets(developer)
+    for key,value in values.items():
+        if key not in catalog or not isinstance(value,dict):
+            raise ValueError('不支持的基线指标')
+        p['rules'].append(dict(catalog[key]['rule'],expected=value.get('expected'),percent=value.get('percent',100)))
+    replace=bool(original and original['name']==p['name'] and data.get('replace') is True)
+    return store_profile(check(p),replace)

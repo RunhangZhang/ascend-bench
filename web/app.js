@@ -407,11 +407,12 @@ async function refreshHardware(){
  const name=$('library').value;
  const data=await api('profiles',{name});
  $('setDefault').textContent=name?(data.preferred===name?'当前推荐规格':'设为推荐规格'):'清除推荐规格';
- $('specInfo').textContent=name?'':'尚未选择规格。请先导入 Excel 或 YAML。';
+ $('editBase').disabled=!name;
+ $('specInfo').textContent=name?'':'点击「新建指标基线」即可开始。';
  if(name){
   const table=document.createElement('table'),rules=data.profile.rules;
-  for(const row of [['类型','方式','范围','数据量','验收线'],...rules.map(r=>[
-   r.type+' '+(r.metric||''),r.backend||'全部',r.scope||'全部',r.size||'全部',
+  for(const row of [['类型','方式','范围','档位','项目','验收线'],...rules.map(r=>[
+   r.type+' '+(r.metric||''),r.backend||'全部',r.scope||'全部',r.size||'全部',r.item||r.metric||'全部',
    (['ns','us'].includes(r.unit)?'≤ ':'≥ ')+(r.expected*(r.percent??100)/100)+' '+r.unit])]){
    const tr=table.insertRow();for(const value of row)tr.insertCell().textContent=value;
   }
@@ -470,3 +471,74 @@ $('generate').onclick=run(async()=>{
  $('matched').textContent=$('profile').value?'已绑定 '+$('profile').value+'。按实际档位和卡组验收，未匹配仅采集。':'已移除嵌入的规格，保留手工目标。';
  await $('preview').onclick();
 });
+
+let baseDraft=null;
+const metaFields={name:'baseName',chip:'baseChip',cards:'baseCards',nodes:'baseNodes',fabric:'baseFabric',groups:'baseGroups'};
+function updateBaseline(){
+ let count=0;
+ for(const row of $('baseRows').children){
+  const [check,value,percent]=row.querySelectorAll('input');
+  value.disabled=percent.disabled=!check.checked;
+  if(check.checked)count++;
+  const threshold=value.valueAsNumber*percent.valueAsNumber/100;
+  const unit=baseDraft.catalog[row.dataset.key].rule.unit;
+  row.querySelector('output').textContent=check.checked&&threshold>0&&Number.isFinite(threshold)?
+    (['ns','us'].includes(unit)?'≤ ':'≥ ')+Number(threshold.toPrecision(12))+' '+unit:'—';
+ }
+ $('baseCount').textContent='已选 '+count+' 项';
+ $('saveBase').disabled=!count;
+ $('baseError').textContent='';
+}
+async function openBaseline(name){
+ const draft=await api('baselines',{name});
+ baseDraft=draft;
+ $('editorTitle').textContent=name?'编辑指标基线':'新建指标基线';
+ const meta=draft.profile||{cards:$('cards').childElementCount||16,nodes:1};
+ for(const [k,id] of Object.entries(metaFields))$(id).value=meta[k]??'';
+ $('baseRows').replaceChildren();
+ for(const [key,{label,rule}] of Object.entries(draft.catalog)){
+  const old=draft.values[key],row=document.createElement('div');
+  row.className='baseRow';row.dataset.key=key;
+  const title=document.createElement('label'),check=document.createElement('input'),text=document.createElement('span'),note=document.createElement('small');
+  check.type='checkbox';check.checked=!!old;title.className='check';
+  text.textContent=label;note.textContent=rule.size+' · '+rule.unit;text.append(note);title.append(check,text);
+  row.append(title);
+  for(const [caption,max,val] of [['基线值',1e15,old?.expected??''],['比例 %',1000,old?.percent??100]]){
+   const input=document.createElement('input');
+   input.type='number';input.min='0.000000000001';input.max=max;input.step='any';input.required=true;
+   input.placeholder=caption;input.value=val;input.setAttribute('aria-label',label+' '+rule.size+' '+caption);
+   row.append(input);
+  }
+  row.append(document.createElement('output'));$('baseRows').append(row);
+ }
+ $('kept').textContent=(draft.preserved?'另有 '+draft.preserved+' 条自定义规则将原样保留。':'')+
+   (name?'修改规格名称可另存。取消勾选会移除对应的常用规则。':'保存后可在「方案与验收」中按规格生成。');
+ updateBaseline();$('baseEditor').showModal();$('baseEditor').scrollTop=0;
+}
+$('newBase').onclick=run(()=>openBaseline(''));
+$('editBase').onclick=run(()=>openBaseline($('library').value));
+$('cancelBase').onclick=()=>$('baseEditor').close();
+$('baseForm').oninput=updateBaseline;
+$('baseForm').onsubmit=async event=>{
+ event.preventDefault();
+ const body={save:true,original:baseDraft.profile,values:{}};
+ for(const [k,id] of Object.entries(metaFields))body[k]=$(id).type==='number'?$(id).valueAsNumber:$(id).value.trim();
+ for(const row of $('baseRows').children){
+  const [check,value,percent]=row.querySelectorAll('input');
+  if(check.checked)body.values[row.dataset.key]={expected:value.valueAsNumber,percent:percent.valueAsNumber};
+ }
+ if(body.name===body.original?.name){
+  if(!confirm('更新规格「'+body.name+'」？未勾选的常用规则会被移除。'))return;
+  body.replace=true;
+ }
+ $('saveBase').disabled=true;
+ try{
+  const data=await api('baselines',body);
+  $('baseEditor').close();refreshProfiles(data.names,data.profile.name);invalidate();
+  $('saveHint').textContent='已保存「'+data.profile.name+'」。点击「用于方案与验收」，再点「按规格生成」。';
+  await refreshHardware();
+ }catch(e){
+  if($('baseEditor').open)$('baseError').textContent=e.message;
+  else alertBox(e.message);
+ }finally{$('saveBase').disabled=false;}
+};

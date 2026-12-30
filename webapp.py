@@ -372,6 +372,15 @@ class Handler(BaseHTTPRequestHandler):
         if post:
             if url=='/api/network':
                 return self.respond(hardware.inventory(hardware.load(data['name']) if data.get('name') else None))
+            if url=='/api/baselines':
+                with app.lock:
+                    if data.get('save') is True:
+                        p=hardware.save_baselines(data,app.developer)
+                        return self.respond(dict(names=hardware.names(),profile=p))
+                    p=hardware.load(data['name']) if data.get('name') else None
+                    values,kept=hardware.editable(p or {},app.developer)
+                    return self.respond(dict(profile=p,values=values,preserved=len(kept),
+                                             catalog=hardware.presets(app.developer)))
             if url=='/api/profiles':
                 import base64
                 if data.get('file'):

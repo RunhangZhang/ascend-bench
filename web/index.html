@@ -52,9 +52,10 @@
 <button id="start" disabled>开始测试</button></div></div></section>
 <section id="hardware" hidden>
 <div class="heading"><div><div class="kicker">HARDWARE</div><h1>硬件与组网</h1></div><button id="scan">刷新本机探测</button></div>
-<div class="split"><div class="panel"><h2>硬件规格库</h2><p>由用户维护 · 不改变系统配置</p><label>已保存的规格<select id="library"></select></label>
+<div class="split"><div class="panel"><h2>硬件规格库</h2><p>由用户维护 · 不改变系统配置</p><div class="row"><button id="newBase">新建指标基线</button><button class="light" id="editBase" disabled>编辑当前基线</button></div>
+<label>已保存的规格<select id="library"></select></label>
 <div class="row"><label class="upload">导入规格<input type="file" id="importProfile" accept=".yaml,.yml,.xlsx" hidden></label><button id="specFile" class="light">导出规格 / 示例</button></div>
-<p>导出后可用 Excel 编辑并重新导入。示例值仅用于演示。</p>
+<p id="saveHint" role="status">可在页面填写常用指标。其他档位可导入 Excel 或 YAML。</p>
 <div id="specInfo"></div><button class="light" id="setDefault">设为推荐规格</button> <button id="useProfile">用于方案与验收</button></div>
 <div class="panel"><h2>本机探测</h2><p>设备、驱动拓扑和网卡 · 缺失项显示未知</p><div id="inventory"></div></div></div>
 <div class="panel"><h2>卡组关系矩阵</h2><p id="declared"></p><div id="fabric"></div></div></section>
@@ -84,4 +85,18 @@
 <label>基线批次<select id="base"></select></label><label>当前批次<select id="current"></select></label>
 <label>变化阈值（%）<input id="threshold" type="number" min="0" step="0.1" value="5"></label>
 <button id="diff">生成对比报告</button><div id="compared"></div></div></section>
-</main></div></body></html>
+</main></div>
+<dialog id="baseEditor" aria-labelledby="editorTitle"><form id="baseForm">
+<div class="row"><div><div class="kicker">PERFORMANCE TARGETS</div><h2 id="editorTitle">新建指标基线</h2></div><button type="button" class="light" id="cancelBase">取消</button></div>
+<div class="baseMeta">
+<label>规格名称<input id="baseName" required maxlength="60" placeholder="如 950PR 标准版"></label>
+<label>每机卡数<input required type="number" min="1" max="256" id="baseCards"></label>
+<label>节点数<input required type="number" min="1" max="256" id="baseNodes"></label></div>
+<details><summary>芯片、组网与卡组（可选）</summary><div class="grid">
+<label>芯片型号<input id="baseChip" maxlength="100"></label><label>组网方式<input id="baseFabric" maxlength="100"></label>
+<label>拓扑分组<input id="baseGroups" maxlength="100" placeholder="0,1;2,3"></label></div></details>
+<p>勾选要验收的指标。验收线 = 基线值 × 比例，时延看上限，带宽和算力看下限。未设置的项目仍可采集。</p>
+<div class="baseRow baseHead"><span>指标与档位</span><span>基线值</span><span>比例 %</span><span>验收线</span></div>
+<div id="baseRows"></div><p id="kept"></p>
+<div class="baseFoot"><div id="baseError" role="alert"></div><div class="row"><small id="baseCount"></small><button id="saveBase" type="submit">保存到规格库</button></div></div>
+</form></dialog></body></html>

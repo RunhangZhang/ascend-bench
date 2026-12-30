@@ -131,3 +131,41 @@ class HardwareTests(unittest.TestCase):
                     ms='UBMemory' if backend=='ubmem' and metric=='bw' else 'URMA' if backend=='urma' and metric=='latency' else None
                     self.assertEqual(cmd[cmd.index('--ms')+1] if '--ms' in cmd else None,ms)
         self.assertEqual(count,20)
+
+    def test_editor_match(self):
+        items=hardware.presets()
+        self.assertEqual(len(items),11)
+        self.assertEqual(len(hardware.presets(True)),14)
+        values={key:dict(expected=100,percent=90) for key in items}
+        p=hardware.save_baselines(dict(name='样机',cards=16,nodes=1,values=values))
+        self.assertEqual(hardware.load('样机'),p)
+        for k,b,m,g,z,item,u in [
+                ('p2p','urma','bw','1,0','4194304','单向','GB/s'),
+                ('h2d','acl','bw','8','33554432','带宽','GB/s'),
+                ('d2h','default','latency','8','4096','时延','ns'),
+                ('flops','compute','flops','8','fp16','算力','TFLOPS'),
+                ('hccl','ccu_sched','all_reduce','16P fp32','4096','时延','us')]:
+            self.assertEqual(hardware.match(p,k,b,m,g,z,item,u),(90,'规格库'))
+        self.assertEqual(hardware.match(p,'h2d','acl','bw','8','4096','带宽','GB/s')[1],'仅采集')
+
+    def test_editor_preserves_profiles(self):
+        custom=dict(type='h2d',size='8KB',unit='ns',expected=300)
+        private=dict(hardware.presets(True)['ubmem_lat']['rule'],expected=333)
+        self.p['rules'].extend([custom,private])
+        hardware.store_profile(self.p,replace=False)
+        values=dict(fp16=dict(expected=400,percent=95))
+        body=dict(original=self.p,name=self.p['name'],cards=16,nodes=1,groups=self.p['groups'],values=values)
+        with self.assertRaises(ValueError):
+            hardware.save_baselines(body)
+        saved=hardware.save_baselines(dict(body,replace=True))
+        self.assertEqual(hardware.editable(saved),(values,[custom,private]))
+        self.assertEqual(saved['groups'],self.p['groups'])
+        with self.assertRaisesRegex(ValueError,'变更'):
+            hardware.save_baselines(dict(body,replace=True))
+
+    def test_editor_rejects_invalid(self):
+        for values in [{},dict(fp16=dict(expected=0)),dict(fp16=dict(expected=1,percent=-5)),
+                       dict(ubmem_lat=dict(expected=10)),dict(bad=dict(expected=1))]:
+            with self.assertRaises(ValueError):
+                hardware.save_baselines(dict(name='demo',cards=16,nodes=1,values=values))
+        self.assertEqual(hardware.names(),[])
