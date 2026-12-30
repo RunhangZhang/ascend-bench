@@ -1,0 +1,4 @@
+name: H2D · ACL · 带宽 · 逐卡
+settings: {repeat: 5, warmup: 2}
+tests:
+  - {type: h2d, devices: [0, 1], backend: acl, metric: bw}

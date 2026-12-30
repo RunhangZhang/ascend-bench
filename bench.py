@@ -49,7 +49,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','开发者模式 UBMEM','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试'])]
     i=0
     while i<len(stages):
         key,title,opts=stages[i]
@@ -67,6 +67,27 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v in ('硬件与组网','硬件规格库','推荐参数测试'):
+                import catalog,hardware
+                try:
+                    if v=='推荐参数测试':
+                        catalog.quick(sys.modules[__name__])
+                    elif v=='硬件与组网':
+                        print(hardware.names())
+                        profile=input('规格名称（回车只探测）> ').strip()
+                        hardware.cli(['network']+(['--profile',profile] if profile else []))
+                    else:
+                        print('本机规格库',hardware.names(),'推荐规格',hardware.preferred())
+                        path=input('导入文件路径，输入 + 导出示例，* 设置推荐，回车返回 > ').strip()
+                        if path=='+':
+                            hardware.cli(['profiles','--export',input('新文件名 .xlsx 或 .yaml > ')])
+                        elif path=='*':
+                            hardware.cli(['profiles','--default',input('推荐规格名，回车清空 > ').strip()])
+                        elif path:
+                            hardware.cli(['profiles','--import',path])
+                except (ValueError,OSError,ImportError) as ex:
+                    print(ex)
+                continue
             if v=='测试方案与表格验收':
                 import suites
                 try:
@@ -99,6 +120,9 @@ def menu(a):
                         a.developer=True
                         print('开发者模式已启用')
                 continue
+            if v in KINDS+['hccl','matrix']:
+                import catalog
+                print(catalog.HELP[v])
             if v=='hccl':
                 import hccl
                 return hccl.menu(a,choose)
@@ -318,6 +342,9 @@ def main():
     import insights
     if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite'):
         sys.argv.append(sys.argv.pop(1))
+    if sys.argv[1:2] in (['network'],['profiles']):
+        import hardware
+        return hardware.cli(sys.argv[1:])
     if sys.argv[1:2]==['web']:
         import webapp
         return webapp.cli(sys.argv[2:])

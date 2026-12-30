@@ -1,4 +1,4 @@
-# Ascend Bench V2.1
+# Ascend Bench V2.2.0
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
@@ -27,6 +27,67 @@ python3 -m pip install -r requirements.txt
 ```
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
+
+## V2.2.0 快速上手
+
+本版通过 82 项离线自动化测试，覆盖 20 个新增模板的命令参数、卡号、方向、预热和重复次数。浏览器用模拟设备验证六类默认配置、规格导入、诊断、组网和测试报告。共享服务器处于占用状态，本版未做真实 NPU 复测。使用前请核对本机工具版本和实际命令。
+
+### 推荐参数与测试说明
+
+运行 `./ascend-bench`，选择 **12 推荐参数测试**。回车使用 H2D 阶梯带宽，输入 `l` 可改测时延。Web 在「测试中心 → 参数配置」展示测试方向、指标、工具和性能方向。切换测试类型或点击「恢复推荐参数」重新填写默认值。快速验证、标准测试、稳定性分别预热 0、2、5 次，正式执行 1、5、30 次。
+
+| 类型 | 初始值 | 范围 |
+|---|---|---|
+| H2D、D2H | ACL 自动阶梯带宽，切到时延为 4 KB | 单卡 |
+| P2P、矩阵 | URMA 带宽 4 MB，时延及 UBMEM 默认 4 KB | 源卡和目的卡，或全部有向卡对 |
+| 算力 | FP16 | 单卡 |
+| HCCL | AIV、AllReduce、FP32、4 KB | 双卡 |
+
+Web 只推荐授权范围内显示健康空闲的卡。卡数不足时不会扩大授权。Shell 推荐根据设备快照选卡，必须先确认资源使用权。空闲快照无法识别尚未绑定设备的启动中作业，使用共享机器时请核对调度和预约。
+
+![模拟设备的参数预览](docs/new.png)
+
+### 按方向和范围选择模板
+
+Web 在「方案与验收」选择 H2D、D2H、P2P 或 HCCL。Shell 选 **9 测试方案与表格验收**，或用 `./ascend-bench templates` 查看 22 个标准模板。开发者模式另有 9 个模板。单卡、逐卡和多卡组是不同的执行方式，逐卡会分别生成命令，多卡组向单条命令传入设备列表。模板中的 0、1 是示例卡号，使用前请替换。
+
+| 模板前缀 | 方式 | 范围后缀 |
+|---|---|---|
+| h2d、d2h | acl_bw、default_latency | single、each |
+| h2d、d2h | ubmem_bw | single、group |
+| p2p | urma_bw、urma_latency、ubmem_bw、ubmem_latency | pair、matrix |
+
+H2D、D2H 的标准阶梯沿用 ACL 命令。P2P URMA 带宽不传 --ms，URMA 时延传 --ms URMA。UBMEM 使用独立的 ascend-dmi-ub，带宽传 --ms UBMemory，时延不传 --ms。实际通信路径需结合设备和工具版本确认。
+
+### 一次导入硬件规格，按方案生成验收线
+
+Web 打开「硬件与组网」，先导出示例，编辑后导入，按需设为推荐规格。点击「用于方案与验收」，选择模板，按需在「选择任务与验收线」里替换卡号并应用，再点击「按规格生成」。确认预览中的卡号、命令和目标后才启动。推荐规格只预选，仍需点击生成。
+
+Shell 选 **11 硬件规格库** 管理 Excel 或 YAML，选 **9** 应用推荐规格。非交互命令显式指定 --profile。以下只生成文件、预览命令，不执行性能测试。
+
+```bash
+./ascend-bench profiles --export hw.xlsx
+# 按实际规格编辑，再导入。若已更名，后续命令也需要使用新名称
+./ascend-bench profiles --import hw.xlsx --default 示例规格
+./ascend-bench suite templates/quick.yaml --devices 8 --profile 示例规格 --save demo.xlsx
+./ascend-bench run demo.xlsx --dry-run
+./ascend-bench run templates/p2p_urma_bw_matrix.yaml --profile 示例规格 --dry-run
+```
+
+规格保存在当前账号的 ~/.config/ascend-bench/profiles，可用 BENCH_PROFILES 指定独立目录。修改后重新导入需显式 --replace，另存时请更改规格名称。仅导入可信文件。已生成的方案内嵌规格快照，重新导入库不会改写旧报告。
+
+- 「硬件规格」表使用 name、chip、cards、nodes、fabric、groups。cards 为每机卡数。groups 使用分号划分组、英文逗号分隔组内卡号，例如 `0,1;2,3`。物理分组必须依据真实硬件资料填写。
+- 「性能规格」表每行一条规则。type 使用 h2d、d2h、p2p、flops 或 hccl。矩阵按 p2p 卡对匹配。unit、expected 必填。percent 默认 100，示例中 2000 ns × 110% 得 2200 ns 上限，带宽 100 GB/s × 90% 得 90 GB/s 下限。示例值不代表硬件标称性能。
+- backend、metric、scope、size、item 可留空。scope 允许 single、multi、same、cross、具体设备组如 `8,9` 或 HCCL 卡数如 `16P`。size 可填字节、4KB 等档位或 fp16 等精度。item 区分单向、双向、算法带宽、时延等。具体字段请参照「性能分布」中的方式、指标、设备组和项目列。
+- 手工目标优先。规格候选按匹配具体程度计分，精确设备组 3 分，同组或跨组 2 分，其他指定范围 1 分，其他可选字段每指定一项加 1 分。同分不同目标标为规格冲突。未匹配项仅采集，逐档验收结果及来源见 batch.xlsx 的「验收明细」。预览最多展示每项 16 个验收点，自动阶梯按实际输出档位匹配。
+
+### 分组诊断和组网
+
+Shell 选 **7** 或运行 `./ascend-bench doctor`，加 --details 展开证据。Web 在「环境诊断」按组展开，HCCL 打流工具一项汇总算子二进制与相关依赖。依赖通过不能证明打流成功，双机仍须检查对端及 SSH。
+
+Shell 选 **10**，或运行 `./ascend-bench network --profile 示例规格`。Web 在「硬件与组网」刷新探测。展示本机 CPU、NUMA、网卡地址和状态、NPU 表、版本及驱动拓扑原文。缺失数据标记为未知。组网模式和同组、跨组矩阵来自导入规格，不按卡号推测 FullMeshV2 或 die 分组。
+
+![硬件与组网示例](docs/hardware.png)
 
 ## 环境准备
 
@@ -428,14 +489,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.1.zip*
+ls dist/Ascend-Bench-v2.2.0.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.1.zip.sha256
-unzip Ascend-Bench-v2.1.zip
+sha256sum -c Ascend-Bench-v2.2.0.zip.sha256
+unzip Ascend-Bench-v2.2.0.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run

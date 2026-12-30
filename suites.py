@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 
 import batch
+import hardware
 
 KEYS = ('name type devices pair backend metric size precision target unit warmup repeat '
         'ranks mode op dtype iters warmup_iters hosts nic cards timeout wait').split()
@@ -30,7 +31,7 @@ def validate(item):
 
 
 def flatten(cfg):
-    batch.check_fields(cfg,{'name','settings','tests'})
+    batch.check_fields(cfg,{'name','settings','tests','profile'})
     batch.check_fields(cfg.get('settings',{}),batch.COMMON|{'devices'})
     if not isinstance(cfg.get('tests'),list) or not 1<=len(cfg['tests'])<=256:
         raise ValueError('需要 1 至 256 项任务')
@@ -52,6 +53,8 @@ def values(task):
 def sheet(book,cfg,results=None):
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
+    if cfg.get('profile'):
+        hardware.sheets(book,cfg['profile'])
     ws = book.create_sheet('测试方案',0)
     ws.append(HEAD+RESULT+['方案名'])
     for i,task in enumerate(flatten(cfg)):
@@ -82,7 +85,7 @@ def export(cfg):
     return out.getvalue()
 
 
-def read(raw):
+def read(raw,profile_only=False):
     from openpyxl import load_workbook
     if len(raw)>350000:
         raise ValueError('方案文件超过 350000 字节')
@@ -96,6 +99,8 @@ def read(raw):
                     raise ValueError('不支持 DTD')
         book=load_workbook(stream,read_only=True,keep_links=False)
         try:
+            if profile_only:
+                return hardware.frombook(book)
             ws=book['测试方案']
             ws.reset_dimensions()
             rows=ws.iter_rows(max_col=len(HEAD)+len(RESULT)+1)
@@ -123,7 +128,10 @@ def read(raw):
                 if task:
                     name=name or row[-1].value
                     tasks.append(task)
-            return dict(name=name or 'Excel 验收',tests=tasks)
+            cfg=dict(name=name or 'Excel 验收',tests=tasks)
+            if '硬件规格' in book.sheetnames or '性能规格' in book.sheetnames:
+                cfg['profile']=hardware.frombook(book)
+            return cfg
         finally:
             book.close()
     except Exception as exc:
@@ -131,31 +139,41 @@ def read(raw):
 
 
 def assess(cfg,state,stats):
-    details=[['序号','任务','类型','设备组','设备或卡对','字节或精度','项目','单位','目标值','原始均值','达成率(%)','验收结论']]
+    details=[['序号','任务','类型','设备组','设备或卡对','字节或精度','项目','单位','目标值','原始均值','达成率(%)','验收结论','目标来源']]
     results=[]
     for task,entry in zip(cfg['tests'],state['tasks']):
         unit,target=task.get('unit'),task.get('target')
         groups=[]
+        missing=set()
+        profile=cfg.get('profile')
         for i,name,kind,backend,metric,group,device,size,item,u,count,avg,*rest in stats[1:]:
             if i!=entry['id'] or (unit and u!=unit):
                 continue
+            source='手工' if unit else '未设目标'
+            if profile and not unit:
+                target,source=hardware.match(profile,kind,backend,metric,group,size,item,u)
+                if target is None:
+                    missing.add(source)
             ratio=None
             if target and math.isfinite(avg) and avg>0:
                 ratio=100*(target/avg if u in ('ns','us') else avg/target)
-            groups.append((ratio,avg))
-            result='未完成' if entry['status']!='PASS' else '未设目标' if not target else (
+            if target:
+                groups.append((ratio,avg))
+            result='未完成' if entry['status']!='PASS' else source if not target else (
                 '数据异常' if ratio is None else '达标' if ratio>=100 else '未达标')
-            details.append([i,name,kind,group,device,size,item,u,target,avg,ratio,result])
+            details.append([i,name,kind,group,device,size,item,u,target,avg,ratio,result,source])
         worst=rate=None
         if entry['status']!='PASS':
             verdict='未完成'
-        elif not target:
-            verdict='未设目标'
+        elif '规格冲突' in missing:
+            verdict='规格冲突'
+        elif not unit and not groups:
+            verdict='仅采集' if profile else '未设目标'
         elif not groups or any(r is None for r,_ in groups):
             verdict='缺少有效指标'
         else:
             rate,worst=min(groups)
-            verdict='达标' if rate>=100 else '未达标'
+            verdict='未达标' if rate<100 else '部分仅采集' if missing else '达标'
         results.append([entry['devices'],entry['status'],worst,rate,verdict])
     return results,details
 
@@ -172,7 +190,7 @@ def select(cfg,indices,devices=''):
                 raise ValueError('整机 HCCL 不能替换设备组')
             task['pair' if task['type']=='p2p' else 'devices']=devices
         tests.append(task)
-    return dict(name=cfg.get('name','Ascend Bench'),tests=tests)
+    return dict(name=cfg.get('name','Ascend Bench'),tests=tests,**({'profile':cfg['profile']} if 'profile' in cfg else {}))
 
 
 def menu(app,developer):
@@ -194,6 +212,14 @@ def menu(app,developer):
     ids=input('任务序号，逗号分隔，回车全选 > ').strip()
     cfg=select(cfg,list(map(int,ids.split(','))) if ids else list(range(1,len(cfg['tests'])+1)),
                input('设备组或卡对，如 0,1（回车保留）> ').strip())
+    if hardware.names():
+        print('规格库',hardware.names())
+        preferred='' if 'profile' in cfg else hardware.preferred()
+        name=input(f'按规格验收，回车使用 {preferred or "原配置"}，- 仅保留手工目标 > ').strip() or preferred
+        if name=='-':
+            cfg.pop('profile',None)
+        else:
+            hardware.attach(cfg,name)
     if input('逐项设置验收线？输入 y，回车保留 > ')=='y':
         for t in cfg['tests']:
             val=input(str(t.get('name',t['type']))+' 目标值和单位，如 500 ns 或 20 GB/s（回车保留）> ').split()

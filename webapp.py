@@ -20,6 +20,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import batch
+import catalog
+import hardware
 import bench
 import diagnostics
 import environment
@@ -89,7 +91,8 @@ class Platform:
             folder=self.root/('doctor-'+stamp())
             folder.mkdir(mode=0o700,parents=True)
             diagnostics.export(folder,'doctor',checks)
-            return dict(checks=checks,path=folder.name+'/doctor.html')
+            groups=diagnostics.grouped(checks)
+            return dict(checks=checks,groups=groups,capabilities=diagnostics.capabilities(groups),path=folder.name+'/doctor.html')
         finally:
             self.doctor_lock.release()
 
@@ -130,6 +133,9 @@ class Platform:
                 item.pop('unit',None)
                 if limit:
                     item.update(target=limit[0],unit=limit[1])
+        if 'profile' in data:
+            cfg.pop('profile',None)
+            hardware.attach(cfg,data.get('profile'))
         text=yaml.safe_dump(cfg,allow_unicode=True,sort_keys=False)
         plan=self.plan(text)
         response=dict(yaml=text,rows=suites.flatten(cfg),name=plan['name'])
@@ -159,7 +165,10 @@ class Platform:
         name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=self.developer),bench)
         commands,ids,issues = [],set(),[]
         total = 0
+        if cfg.get('profile'):
+            commands.append(hardware.summary(cfg['profile']))
         for a,jobs,row in tasks:
+            commands.append(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
             if a.kind=='hccl' and a.ranks==32:
                 if not self.peer or a.hosts.split(',')[1]!=self.peer:
                     issues.append('双机任务需要服务启动时明确指定 --peer 对端 IP')
@@ -169,6 +178,8 @@ class Platform:
             item=cfg['tests'][row['id']-1]
             if 'target' in item:
                 commands.append(f"验收目标 {item['target']} {item['unit']}")
+            elif cfg.get('profile'):
+                commands.extend(hardware.preview(cfg['profile'],jobs))
             commands.append(f" {row['name']} · 预热 {a.warmup} · 重复 {a.repeat}")
             commands.extend(shlex.join(j[5]) for j in jobs[:50])
             if len(jobs)>50:
@@ -337,6 +348,18 @@ class Handler(BaseHTTPRequestHandler):
         if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
             return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
         if post:
+            if url=='/api/network':
+                return self.respond(hardware.inventory(hardware.load(data['name']) if data.get('name') else None))
+            if url=='/api/profiles':
+                import base64
+                if data.get('file'):
+                    profile=hardware.save(base64.b64decode(data['file'],validate=True),data.get('replace') is True)
+                else:
+                    profile=hardware.load(data['name']) if data.get('name') else hardware.EXAMPLE
+                result=dict(names=hardware.names(),profile=profile,preferred=hardware.preferred(data.get('default')))
+                if data.get('export'):
+                    result['file']=base64.b64encode(hardware.workbook(profile)).decode()
+                return self.respond(result)
             if url=='/api/suite':
                 return self.respond(app.suite(data))
             if url=='/api/doctor':
@@ -350,7 +373,9 @@ class Handler(BaseHTTPRequestHandler):
             if url=='/api/control' and data.get('action') in MODES:
                 return self.respond(app.control(data['action'],data.get('id')))
         elif url=='/api/info':
-            return self.respond(dict(version=VERSION,allowed=sorted(app.allowed,key=int),templates=app.templates,
+            return self.respond(dict(version=VERSION,profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
+                                     descriptions=catalog.HELP,metrics=catalog.METRICS,levels=catalog.LEVELS,
+                                     counts=catalog.COUNTS,operations=catalog.OPS,allowed=sorted(app.allowed,key=int),templates=app.templates,
                                      developer=app.developer,developerIssue=environment.developer_issue() if app.developer else '',
                                      cann=str(diagnostics.discover()[0]),dmi=str(environment.dmi_path() or '未发现')))
         elif url=='/api/devices':
@@ -373,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
             self.dispatch(post)
         except (BrokenPipeError,ConnectionResetError):
             pass
-        except (OSError,ValueError,TypeError,KeyError,subprocess.TimeoutExpired) as exc:
+        except (OSError,ValueError,TypeError,KeyError,ImportError,IndexError,subprocess.TimeoutExpired) as exc:
             self.respond({'error':str(exc)},code=400)
 
     def do_GET(self):

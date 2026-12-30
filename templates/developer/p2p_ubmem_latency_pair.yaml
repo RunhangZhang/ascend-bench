@@ -1,0 +1,4 @@
+name: P2P · UBMEM · 时延 · 指定卡对
+settings: {repeat: 5, warmup: 2}
+tests:
+  - {type: p2p, pair: [0, 1], backend: ubmem, metric: latency, size: 4KB}

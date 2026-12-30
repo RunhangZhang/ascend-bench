@@ -15,6 +15,8 @@ import insights
 import runner
 import spikes
 import suites
+import hardware
+import catalog
 from version import VERSION
 
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
@@ -87,7 +89,9 @@ def option(key, value):
 
 
 def prepare(config, args, app):
-    check_fields(config, {'name','settings','tests'})
+    check_fields(config, {'name','settings','tests','profile'})
+    if 'profile' in config:
+        hardware.check(config['profile'])
     name = label(config.get('name','Ascend Bench'))
     settings = config.get('settings',{})
     check_fields(settings, COMMON | {'devices'})
@@ -235,13 +239,19 @@ def summary(root, state):
 
 
 def execute(args, app):
-    cfg = load_config(args.config)
+    cfg = hardware.attach(load_config(args.config),getattr(args,'profile',None))
+    if cfg.get('profile'):
+        print(hardware.summary(cfg['profile']))
     name, tasks = prepare(cfg, args, app)
     print(name, '任务数',len(tasks),'正式命令数',sum(t[2]['planned'] for t in tasks))
     for a,jobs,row in tasks:
         task=cfg['tests'][row['id']-1]
+        print(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
         if 'target' in task:
             print('验收目标',task['target'],task['unit'])
+        elif cfg.get('profile'):
+            for line in hardware.preview(cfg['profile'],jobs):
+                print(line)
         print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat)
         for job in jobs if args.dry_run else jobs[:1]:
             print(shlex.join(job[5]))
@@ -296,6 +306,8 @@ def cli(argv,app):
             print(path)
         return
     parser = argparse.ArgumentParser(prog='ascend-bench '+argv[0])
+    if argv[0] in ('suite','run'):
+        parser.add_argument('--profile')
     if argv[0]=='suite':
         parser.add_argument('config',type=Path,nargs='?')
         parser.add_argument('--developer',action='store_true')
@@ -305,8 +317,8 @@ def cli(argv,app):
         a=parser.parse_args(argv[1:])
         if not a.config:
             return suites.menu(app,a.developer)
-        cfg=load_config(a.config)
-        check_fields(cfg,{'name','settings','tests'})
+        cfg=hardware.attach(load_config(a.config),a.profile)
+        check_fields(cfg,{'name','settings','tests','profile'})
         ids=list(map(int,a.select.split(','))) if a.select else list(range(1,len(cfg['tests'])+1))
         cfg=suites.select(cfg,ids,a.devices)
         prepare(cfg,argparse.Namespace(devices=None,dry_run=True,developer=a.developer),app)

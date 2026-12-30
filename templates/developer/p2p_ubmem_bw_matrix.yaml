@@ -1,0 +1,4 @@
+name: P2P · UBMEM · 带宽 · 全矩阵
+settings: {repeat: 5, warmup: 2}
+tests:
+  - {type: matrix, devices: [0, 1], backend: ubmem, metric: bw, size: 4KB}

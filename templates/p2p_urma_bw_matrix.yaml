@@ -1,0 +1,4 @@
+name: P2P · URMA · 带宽 · 全矩阵
+settings: {repeat: 5, warmup: 2}
+tests:
+  - {type: matrix, devices: [0, 1], backend: urma, metric: bw, size: 4MB}

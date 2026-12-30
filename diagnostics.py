@@ -89,23 +89,7 @@ def doctor(a):
     cann, mpi, root = discover()
     mpi, root = Path(a.mpi_home or mpi), Path(a.hccl_dir or root)
     yield 'PASS' if cann.is_dir() else 'WARN', 'CANN', str(cann.resolve())
-    for label, paths in [
-        ('CANN 版本', [cann/'version.cfg', cann/'version.info',
-                       cann/(platform.machine()+'-linux')/'ascend_toolkit_install.info']),
-        ('驱动版本', [Path('/usr/local/Ascend/driver/version.info')]),
-        ('固件版本', [Path('/usr/local/Ascend/firmware/version.info')]),
-    ]:
-        for path in paths:
-            try:
-                with path.open(errors='replace') as stream:
-                    match = re.search(r'(?im)^\s*(?:version|version_dir|package_version)\s*[:=]\s*([^\r\n]+)',stream.read(32768))
-            except OSError:
-                continue
-            if match:
-                yield 'INFO', label, match[1].strip()[:100]
-                break
-        else:
-            yield 'INFO', label, '未从常用版本文件识别'
+    yield from versions(cann)
     cards = []
     try:
         r = subprocess.run(['npu-smi','info'], capture_output=True, text=True,
@@ -211,6 +195,7 @@ def cli(argv):
     p = argparse.ArgumentParser(prog='ascend-bench '+name)
     p.add_argument('--output', type=Path)
     if name == 'doctor':
+        p.add_argument('--details',action='store_true')
         p.add_argument('--developer',action='store_true')
         p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
         p.add_argument('--mpi-home')
@@ -228,10 +213,90 @@ def cli(argv):
             p.error('UB 检查仅适用于 all 和 hccl')
         a.required_ports = ub.requirements(a.ub_config, a.ub_required)
     rows = list(doctor(a) if name=='doctor' else diagnose(a.path, a.doctor_report))
-    for row in rows:
-        print(*row, sep='  ')
+    if name=='doctor':
+        groups=grouped(rows)
+        for title,status in capabilities(groups).items():
+            print(title,status)
+        for group in groups:
+            print(group['status'],group['name'],group['count'])
+            if a.details:
+                for item in group['rows']:
+                    print('   ',*item)
+    else:
+        for row in rows:
+            print(*row,sep='  ')
     folder = a.output or Path('reports')/datetime.now().strftime(name+'-%Y%m%d-%H%M%S-%f')
     export(folder, name, rows)
     print('报告目录', folder)
     if any(row[0]=='FAIL' for row in rows):
         raise SystemExit(1)
+
+
+def grouped(rows):
+    groups={}
+    for row in rows:
+        level,label,desc=row
+        if '_test' in label or label.startswith('libhccl'):
+            key='HCCL 打流工具'
+        elif label.startswith(('UB','hccn')):
+            key='UB 链路'
+        elif label.startswith(('健康','NPU','npu-smi','驱动','固件')):
+            key='NPU 设备'
+        elif label.startswith('ascend-dmi-ub'):
+            key='开发者环境'
+        elif label.startswith('ascend-dmi'):
+            key='ASCEND-DMI'
+        elif label.startswith(('mpirun','MPI')):
+            key='MPI 环境'
+        elif label.startswith('liburma'):
+            key='URMA 环境'
+        elif label.startswith(('CANN','libascend')):
+            key='CANN 环境'
+        else:
+            key='系统环境'
+        groups.setdefault(key,[]).append(row)
+    result=[]
+    for name,items in groups.items():
+        status=min((r[0] for r in items),key=['FAIL','WARN','PASS','INFO'].index)
+        tested=[r for r in items if r[0]!='INFO']
+        if name=='HCCL 打流工具':
+            tested=[r for r in items if r[1].endswith('_test') and r[2].endswith('_test')]
+        result.append(dict(name=name,status=status,rows=items,
+                           count=f"{sum(r[0]=='PASS' for r in tested)}/{len(tested)}"+(' 算子' if name=='HCCL 打流工具' else ' 检查')))
+    return result
+
+
+def capabilities(groups):
+    status={g['name']:g['status'] for g in groups}
+    base=['NPU 设备','CANN 环境']
+    dmi=base+['ASCEND-DMI']
+    def ready(keys):
+        if any(status.get(k)=='FAIL' for k in keys):
+            return '存在失败项'
+        if not all(k in status for k in keys):
+            return '未检查完整'
+        return '需复核' if any(status[k]!='PASS' for k in keys) else '依赖通过'
+    return {'H2D / D2H':ready(dmi),'P2P URMA':ready(dmi+['URMA 环境']),
+            'UBMEM':ready(dmi+['开发者环境']) if '开发者环境' in status else '未检查或未启用',
+            '单机 HCCL':ready(base+['HCCL 打流工具','MPI 环境','UB 链路','URMA 环境']),
+            '双机 HCCL':'需另查对端及 SSH'}
+
+
+def versions(cann):
+    for label, paths in [
+        ('CANN 版本', [cann/'version.cfg', cann/'version.info',
+                       cann/(platform.machine()+'-linux')/'ascend_toolkit_install.info']),
+        ('驱动版本', [Path('/usr/local/Ascend/driver/version.info')]),
+        ('固件版本', [Path('/usr/local/Ascend/firmware/version.info')]),
+    ]:
+        for path in paths:
+            try:
+                with path.open(errors='replace') as stream:
+                    match = re.search(r'(?im)^\s*(?:version|version_dir|package_version)\s*[:=]\s*([^\r\n]+)',stream.read(32768))
+            except OSError:
+                continue
+            if match:
+                yield 'INFO', label, match[1].strip()[:100]
+                break
+        else:
+            yield 'INFO', label, '未从常用版本文件识别'

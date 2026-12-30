@@ -1,0 +1,4 @@
+name: D2H · ACL · 带宽 · 逐卡
+settings: {repeat: 5, warmup: 2}
+tests:
+  - {type: d2h, devices: [0, 1], backend: acl, metric: bw}
