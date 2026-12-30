@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 base="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-}" in
-  diagnose|--version|compare|baseline|report|--report) exec "${BENCH_PYTHON:-python3}" "$base/bench.py" "$@" ;;
+  analyze|diagnose|--version|compare|baseline|report|--report) exec "${BENCH_PYTHON:-python3}" "$base/bench.py" "$@" ;;
 esac
 for f in "${CANN_ENV:-/usr/local/Ascend/cann/set_env.sh}" "${TOOLBOX_ENV:-/usr/local/Ascend/toolbox/set_env.sh}"; do
   if [[ -r "$f" ]]; then source "$f" >/dev/null || exit 1; fi

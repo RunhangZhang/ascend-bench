@@ -201,15 +201,16 @@ def parse(job,text):
     if not rows or any(not math.isfinite(r[3]) or r[3]<=0 for r in rows): raise ValueError('无有效结果')
     return rows
 
-def report(out,rows):
+def report(out,rows,method='mad',source=None):
     import insights
-    insights.page(out,insights.load(out,rows))
+    extra=insights.page(out,source or insights.load(out,rows),method=method)
     head=['序号','轮次','测试','方式','指标','设备组','设备或卡对','字节或精度','方向/项目','值','单位','状态','原因','原始日志']
     groups=defaultdict(list)
     for r in rows:
         if r[11]=='PASS': groups[tuple(r[2:9]+[r[10]])].append(r[9])
     stats=[list(key)+[len(v),statistics.mean(v),min(v),max(v)] for key,v in groups.items()]
     tables={'统计':[head[2:9]+['单位','成功次数','平均','最小','最大']]+stats,'明细':[head]+rows}
+    tables.update(extra)
     totals=defaultdict(list)
     for r in rows:
         if r[2]=='flops': totals[r[1],r[7]].append(r)
@@ -248,12 +249,27 @@ def report(out,rows):
 
 def main():
     import insights
+    if sys.argv[1:2]==['analyze']:
+        parser=argparse.ArgumentParser(prog='ascend-bench analyze')
+        parser.add_argument('source',type=Path)
+        parser.add_argument('--method',choices=['mad','iqr'],default='mad')
+        parser.add_argument('--output',type=Path)
+        a=parser.parse_args(sys.argv[2:])
+        source=insights.load(a.source)
+        if not insights.aggregate(source)[0]:
+            parser.error('无成功样本')
+        out=a.output or Path('reports')/datetime.now().strftime('analysis-%Y%m%d-%H%M%S-%f')
+        if out.resolve()==(a.source if a.source.is_dir() else a.source.parent).resolve():
+            parser.error('请指定独立输出目录，避免覆盖原始报告')
+        out.mkdir(parents=True,exist_ok=True)
+        report(out,source['rows'],a.method,source)
+        return
     if sys.argv[1:2] in (['doctor'], ['diagnose']):
         import diagnostics
         return diagnostics.cli(sys.argv[1:])
     if sys.argv[1:2] in (['baseline'],['compare'],['report']):
         return insights.cli(sys.argv[1:])
-    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')

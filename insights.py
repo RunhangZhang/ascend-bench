@@ -106,7 +106,8 @@ def charts(groups):
                 legend.append(f'<span style="color:{color}">● {esc(name)}</span> ')
             yield '</svg>'+''.join(legend)+'</article>'
 
-def page(out,data,base=None,limit=5):
+def page(out,data,base=None,limit=5,method='mad'):
+    extra = {}
     groups,_=aggregate(data)
     ok,bad,left=counts(data)
     comparison=base is not None
@@ -152,6 +153,9 @@ def page(out,data,base=None,limit=5):
     else:
         html.append('<h2>传输性能</h2><p>横轴按数据量档位等距排列，悬停查看数值。每图独立纵轴，曲线代表成功轮次均值。</p><section>'+''.join(charts(groups))+'</section>')
         if (out/'matrix.html').exists(): html.append('<p><a href="matrix.html">查看有向 P2P 热力图 ↗</a></p>')
+        import spikes
+        section, extra = spikes.render(out,data['rows'],method,table)
+        html.append(section)
         stats=[[*key,len(v),mean(v),min(v),max(v)] for key,v in groups.items()]
         power=[r for r in stats if r[0]=='flops']
         if power: html.append('<h2>逐卡算力</h2>'+table(['卡号','精度','单位','均值','同精度相对峰值'],[[r[4],r[5],r[7],r[9],'▰'*round(16*r[9]/max(x[9] for x in power if x[5:8]==r[5:8]))] for r in power]))
@@ -163,6 +167,7 @@ def page(out,data,base=None,limit=5):
     target=out/('comparison.html' if comparison else 'report.html')
     target.write_text(''.join(html),encoding='utf8')
     print(target)
+    return extra
 
 def cli(argv):
     p=argparse.ArgumentParser(prog='ascend-bench '+argv[0])

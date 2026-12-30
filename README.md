@@ -1,8 +1,8 @@
-# Ascend Bench V1.6.1
+# Ascend Bench V1.7
 
 用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
+**验证范围**　V1.7 在单张空闲 NPU 上完成 4KB H2D 时延 20 轮和 D2H UBMEM 带宽 12 轮验证，另用合成数据核对统计边界。V1.6.1 在一台 16 卡 950PR 上完成只读验证。32 个 UB 端口均为 UP，与 hccn_tool 逐项一致。关联诊断使用 3 组合成异常和 1 组正常实测日志，未主动断链或打流。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
 
 ## 获取源码
 
@@ -25,6 +25,46 @@ python3 -m pip install -r requirements.txt
 ```
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
+
+## V1.7 性能统计与尖峰分析
+
+新批次自动使用 MAD 生成统计。每种规格需要至少 10 条成功样本才能判定尖峰。只需离线分析时，直接执行第二组命令，无需安装 NPU 软件。
+
+### 采集重复样本
+
+先确认资源使用权，将卡号替换为已分配且空闲的设备。不要同时指定 --profile，它会覆盖预热和重复次数。
+
+```bash
+CARD=8
+./ascend-bench h2d --devices "$CARD" --metric latency --size 4KB --warmup 2 --repeat 20
+./ascend-bench d2h --devices "$CARD" --backend ubmem --metric bw --size 4KB --warmup 1 --repeat 12
+```
+
+### 离线比较两种规则
+
+将 RUN 设置为单次运行目录。也可以传入已有的 14 列 rows.json。两次分析分别写入新目录，避免覆盖旧报告。
+
+```bash
+RUN=results/实际批次
+./ascend-bench analyze "$RUN" --method mad --output reports/mad
+./ascend-bench analyze "$RUN" --method iqr --output reports/iqr
+```
+
+| 文件 | 查看内容 |
+| --- | --- |
+| report.html | 性能分布、带阈值线的轮次曲线、尖峰明细。曲线只展示尖峰率最高的前 8 个有尖峰的组 |
+| 性能分布.csv | 样本数、原始均值、中位数、最小值、最大值、P01/P05/P90/P95/P99、总体标准差、CV、截尾均值、界值及处理前后对比 |
+| 尖峰明细.csv | 测试规格、序号、轮次、实测值、方向、界值与原始日志名 |
+| spikes.json | 规则、最小样本数、失败行数，以及 groups 与 events 数组 |
+| benchmark.xlsx | 安装 openpyxl 后，额外包含「性能分布」和「尖峰明细」工作表 |
+
+### 如何理解结果
+
+- 按测试类型、方式、指标、设备组、设备或卡对、规格、项目和单位分组。只计成功样本，预热和失败不纳入分母。失败信息保留在明细中。
+- 分位数按排序后从 0 开始的索引 (n−1)×p 线性插值。总体标准差以 n 为分母，CV 为总体标准差除以原始均值再乘 100%。关注低带宽、低算力时优先看 P01 和 P05。小样本 P99 受极值影响大，建议采集至少 100 轮再评估长尾。
+- MAD 为绝对中位差，即各样本到中位数的绝对偏差的中位数。默认界值为中位数 ± 3.5 × 1.4826 × MAD。IQR 为 Q3−Q1，上界为 Q3 + 1.5 × IQR，下界为 Q1 − 1.5 × IQR。对应离散度为零时，回退到中位数 ± 5%。
+- 只标记时延严格高于上界、带宽或算力严格低于下界的样本。尖峰率为命中数除以该组成功样本数。少于 10 个样本时，尖峰数、尖峰率和去尖峰均值留空。双侧 10% 截尾均值按两端各去掉 floor(n/10) 条计算，与按界值去尖峰独立。
+- 尖峰是统计提示，可能反映真实的性能波动。请结合原始日志复核。去尖峰均值仅用于对照，原始样本、统计表均值及基线比较口径保持不变。HCCL 的一个样本是一次命令在对应数据量下输出的均值，无法反映命令内部每次迭代的波动。
 
 ## 环境自检
 
@@ -122,14 +162,14 @@ bash package.sh
 
 ```bash
 bash package.sh
-ls dist/Ascend-Bench-v1.6.1.zip*
+ls dist/Ascend-Bench-v1.7.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.6.1.zip.sha256
-unzip Ascend-Bench-v1.6.1.zip
+sha256sum -c Ascend-Bench-v1.7.zip.sha256
+unzip Ascend-Bench-v1.7.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
@@ -170,7 +210,7 @@ NEW=results/新批次
 ./ascend-bench compare B116 "$NEW" --threshold 5 --output reports/check
 ```
 
-- report 生成独立 report.html。使用 --report "$NEW" 可在原结果目录重建 HTML、CSV 及可选 Excel。
+- report 生成 report.html、性能分布和尖峰分析文件。使用 --report "$NEW" 可在原结果目录重建 HTML、CSV 及可选 Excel。
 - baseline save 将成功样本和元数据保存到当前工作目录 baselines/B116.json。快照独立于原始结果，拒绝覆盖同名文件及含已知失败或未完成命令的批次。保留原测试目录用于追溯。无完整计划的 rows.json 不能确认覆盖率。
 - compare 的两个位置参数依次为基线、当前，均支持结果目录、rows.json 或快照文件，也能按已保存的基线名查找。同名路径优先。输出 comparison.html 和 UTF-8 BOM 的 comparison.csv。未指定 --output 时在 reports 下新建时间戳目录，指定目录时同名输出会被替换。
 - report/compare 不执行底层测试。基线文件和结果目录应来自可信来源。基线含主机名和原始日志文件名，分享前核对信息。
