@@ -5,13 +5,14 @@ python_bin="${BENCH_PYTHON:-python3}"
 "$python_bin" -m unittest
 "$python_bin" - <<'PY'
 import hashlib
+from version import VERSION
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-files = """ascend-bench bench.py hccl.py heatmap.py insights.py runner.py
+files = """ascend-bench bench.py diagnostics.py version.py test_diagnostics.py hccl.py heatmap.py insights.py runner.py
 test_hccl.py test_insights.py test_offline.py test_runner.py
 README.md requirements.txt topology.example.json package.sh""".split()
-out = Path("dist/Ascend-Bench-v1.5.zip")
+out = Path(f"dist/Ascend-Bench-v{VERSION}.zip")
 out.parent.mkdir(exist_ok=True)
 tmp = out.with_suffix(".tmp")
 with ZipFile(tmp, "w", ZIP_DEFLATED) as archive:

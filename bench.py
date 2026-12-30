@@ -1,3 +1,4 @@
+from version import VERSION
 import argparse, csv, json, math, os, re, shlex, shutil, socket, statistics, subprocess, sys
 from pathlib import Path
 from datetime import datetime
@@ -231,6 +232,7 @@ def report(out,rows):
         print('已保存 CSV；如需 Excel 请安装 openpyxl 后使用 --report 目录')
         return
     book=Workbook()
+    book.properties.title='Ascend Bench '+VERSION
     book.remove(book.active)
     for name,data in tables.items():
         sheet=book.create_sheet(name)
@@ -246,9 +248,13 @@ def report(out,rows):
 
 def main():
     import insights
+    if sys.argv[1:2] in (['doctor'], ['diagnose']):
+        import diagnostics
+        return diagnostics.cli(sys.argv[1:])
     if sys.argv[1:2] in (['baseline'],['compare'],['report']):
         return insights.cli(sys.argv[1:])
-    p=argparse.ArgumentParser(description='Ascend Bench 1.5 · 不带测试类型进入菜单',epilog='离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
+    p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
     p.add_argument('--pair',default='2,3')
@@ -278,7 +284,7 @@ def main():
     if a.kind in ['h2d','d2h'] and a.backend=='all' and a.metric=='all' and a.size!='all':
         p.error('指定大小时请选择 --metric latency 或 --backend ubmem')
     if not a.kind:
-        print('Ascend Bench 1.5   bw 带宽 / latency 时延 / flops 算力')
+        print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
         menu(a)
     import runner
     runner.run(a,plan,parse,report)

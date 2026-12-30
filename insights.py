@@ -1,4 +1,5 @@
 """Offline Ascend Bench reports. No device access."""
+from version import VERSION
 import argparse,csv,json,math,re,sys
 from pathlib import Path
 from statistics import mean
@@ -112,9 +113,9 @@ def page(out,data,base=None,limit=5):
     title='性能基线对比' if comparison else '硬件性能报告'
     name=(base['name']+' → ' if comparison else '')+data['name']
     html=['''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ascend Bench 1.5</title><style>
+<title>Ascend Bench '''+VERSION+'''</title><style>
 *{box-sizing:border-box}body{margin:auto;max-width:1480px;padding:3%;background:#f1f5f8;color:#17314b;font:14px/1.55 system-ui,sans-serif}header{background:#102f4b;color:white;padding:26px;border-radius:16px}header b{color:#74e1ce;letter-spacing:2px}h1,h3{margin:6px 0}h2{margin:25px 0 8px;font-size:18px}section,.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;margin-top:14px}.cards{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}article,.scroll{background:white;padding:15px;border-radius:12px;border:1px solid #dce5ed;min-width:0}strong{font-size:26px;display:block}svg{width:100%;font-size:11px;fill:#42617b}span{display:inline-block;margin-right:10px;font-size:12px}.scroll{max-height:560px;overflow:auto;padding:0}table{border-collapse:collapse;white-space:nowrap;width:100%;text-align:right;font-variant-numeric:tabular-nums}th,td{padding:8px 11px;border-bottom:1px solid #e5ecf3}th{background:#dce8f2;position:sticky;top:0}td:first-child,th:first-child{text-align:left}.bad{background:#fff1e9;color:#9d3407}.good{color:#006657;background:#ebfaf6}input{padding:9px;width: min(100%,360px);margin-bottom:10px}p{overflow-wrap:anywhere} @media print{.scroll{max-height:none;overflow:visible}input{display:none}article{break-inside:avoid}}</style>''',
-       '<header><b>ASCEND BENCH　/　1.4</b><h1>'+title+'</h1>'+esc(name)+'</header>']
+       '<header><b>ASCEND BENCH　/　'+VERSION+'</b><h1>'+title+'</h1>'+esc(name)+'</header>']
     cards=[('通过命令',ok),('失败命令',bad),('待测命令',left),('有效指标',len(groups))]
     keys='类型 方式 指标 设备组 设备或卡对 字节或精度 项目 单位'.split()
     if comparison:

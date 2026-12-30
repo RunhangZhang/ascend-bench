@@ -1,0 +1,213 @@
+"""Local, non-benchmarking environment checks and offline log triage."""
+import argparse
+import html
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from version import VERSION
+
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+def discover():
+    env = os.environ
+    roots = [Path(env[k]) for k in ('ASCEND_HOME_PATH', 'ASCEND_TOOLKIT_HOME',
+                                    'ASCEND_HOME') if env.get(k)]
+    roots += [Path('/usr/local/Ascend') / sub for sub in
+              ('ascend-toolkit/latest', 'cann/latest', 'latest')]
+    roots = list(dict.fromkeys(roots))
+    cann = next((p for p in roots if p.is_dir()), roots[0])
+    dirs = [p / 'tools/hccl_test' for p in roots]
+    hccl = next((p for p in dirs if executable(p / 'bin/all_reduce_test')), dirs[0])
+    mpi = Path(env.get('MPI_HOME') or '/usr/local/mpich')
+    launcher = shutil.which('mpirun')
+    if not executable(mpi / 'bin/mpirun') and launcher and Path(launcher).is_absolute():
+        mpi = Path(launcher).parent.parent
+    return cann, Path(env.get('BENCH_MPI_HOME') or mpi), Path(env.get('BENCH_HCCL_DIR') or hccl)
+
+def devices(text):
+    health = dict(re.findall(r'(?m)^\s*\|\s*(\d+)\s*\|\s*(?!\s*\d+\s*\|)[^|\n]+\|\s*([^|\n]+?)\s*\|', text))
+    busy = set(re.findall(r'(?m)^\s*\|\s*(\d+)\s*\|\s*\d+\s*\|', text))
+    free = set(re.findall(r'No running processes found in NPU\s+(\d+)\b', text))
+    for card in sorted(health.keys() | busy | free, key=int):
+        state = health.get(card, '未知')
+        usage = '占用' if card in busy else '空闲' if card in free else '未知'
+        level = 'FAIL' if state not in ('OK', '未知') else (
+            'PASS' if state == 'OK' and usage == '空闲' else 'WARN')
+        yield level, 'NPU ' + card, state + ' / ' + usage
+
+def libraries(cann, mpi, target, binaries=()):
+    paths = [Path(p) for p in os.getenv('LD_LIBRARY_PATH', '').split(':') if p]
+    paths += [cann/'lib64', cann/(platform.machine()+'-linux')/'lib64',
+              mpi/'lib', Path('/usr/lib64'), Path('/lib64'), Path('/usr/lib'),
+              Path('/usr/lib')/(platform.machine()+'-linux-gnu'), Path('/usr/local/Ascend/driver/lib64')]
+    libs = ['libascendcl.so']
+    if target in ('all', 'hccl'):
+        libs.append('libhccl.so')
+    if target in ('all', 'hccl', 'p2p'):
+        libs.append('liburma.so')
+    for lib in libs:
+        matches = [p/lib for p in paths if (p/lib).is_file()]
+        if matches:
+            yield 'PASS', lib, str(matches[0].resolve())
+        else:
+            versioned = next((f for p in paths for f in p.glob(lib+'.*') if f.is_file()), None)
+            yield 'WARN', lib, ('仅发现版本文件 '+str(versioned) if versioned else '常用路径未发现，检查动态库搜索路径')
+
+    # Static inspection avoids running binaries just to inspect their dependencies.
+    if not binaries:
+        return
+    reader = shutil.which('readelf')
+    if not reader:
+        yield 'WARN', 'readelf', '未安装，跳过 ELF 直接依赖检查'
+        return
+    for binary in binaries:
+        try:
+            result = subprocess.run([reader, '-d', str(binary.resolve())], capture_output=True,
+                                    text=True, errors='replace', timeout=5,
+                                    env=dict(os.environ, LC_ALL='C'))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            yield 'WARN', binary.name, str(exc)
+            continue
+        needed = re.findall(r'\(NEEDED\).*?\[(.*?)\]', result.stdout)
+        if result.returncode or not needed:
+            yield 'WARN', binary.name, '未解析到 ELF 直接依赖'
+            continue
+        missing = [lib for lib in needed if not any((p/lib).is_file() for p in paths)]
+        yield ('WARN' if missing else 'PASS', binary.name+' 直接依赖',
+               '搜索路径未找到 '+', '.join(missing) if missing else f'已找到 {len(needed)} 项')
+
+def doctor(a):
+    import hccl
+    yield 'PASS', '系统', platform.system()+' '+platform.release()+' '+platform.machine()
+    yield 'PASS', 'Python', platform.python_version()
+    cann, mpi, root = discover()
+    mpi, root = Path(a.mpi_home or mpi), Path(a.hccl_dir or root)
+    yield 'PASS' if cann.is_dir() else 'WARN', 'CANN', str(cann.resolve())
+    for label, paths in [
+        ('CANN 版本', [cann/'version.cfg', cann/'version.info',
+                       cann/(platform.machine()+'-linux')/'ascend_toolkit_install.info']),
+        ('驱动版本', [Path('/usr/local/Ascend/driver/version.info')]),
+        ('固件版本', [Path('/usr/local/Ascend/firmware/version.info')]),
+    ]:
+        for path in paths:
+            try:
+                with path.open(errors='replace') as stream:
+                    match = re.search(r'(?im)^\s*(?:version|version_dir|package_version)\s*[:=]\s*([^\r\n]+)',stream.read(32768))
+            except OSError:
+                continue
+            if match:
+                yield 'INFO', label, match[1].strip()[:100]
+                break
+        else:
+            yield 'INFO', label, '未从常用版本文件识别'
+    try:
+        r = subprocess.run(['npu-smi','info'], capture_output=True, text=True,
+                           errors='replace', timeout=15)
+        cards = list(devices(r.stdout)) if not r.returncode else []
+        if not cards:
+            yield 'FAIL', 'npu-smi', r.stderr.strip()[:200] or '无可识别的设备表，请检查驱动及权限'
+        else:
+            count = sum(c[0]=='PASS' for c in cards)
+            yield 'PASS' if count == len(cards) else 'WARN', '健康且空闲', f'{count}/{len(cards)}'
+            yield from cards
+    except (OSError, subprocess.TimeoutExpired) as e:
+        yield 'FAIL', 'npu-smi', str(e)
+    binaries = []
+    if a.target != 'hccl':
+        tools = ['ascend-dmi']
+        if a.target != 'flops':
+            tools.append('ascend-dmi-ub')
+        for name in tools:
+            path = shutil.which(name)
+            if path:
+                binaries.append(Path(path))
+            yield 'PASS' if path else 'FAIL', name, path or '检查 Toolbox 环境和 PATH'
+    if a.target in ('all','hccl'):
+        for path in [mpi/'bin/mpirun'] + [root/'bin'/(op+'_test') for op in hccl.OPS]:
+            if executable(path):
+                binaries.append(path)
+            yield 'PASS' if executable(path) else 'FAIL', path.name, str(path)
+        if not (mpi/'bin/hydra_pmi_proxy').is_file():
+            yield 'WARN', 'MPI', '未发现 hydra_pmi_proxy，请确认 mpirun 支持 MPICH Hydra 参数'
+    yield from libraries(cann, mpi, a.target, binaries)
+
+RULES = [
+    (r'retcode\s*:\s*(?!0\b)\d+|hccl_op_base execute failed', 'HCCL', '对照首个失败 Rank 的 plog，核对算子、模式和通信配置'),
+    (r'error while loading shared libraries|cannot open shared object file', '动态库', '检查缺失库及 LD_LIBRARY_PATH'),
+    (r'MPI_ABORT|BAD TERMINATION|execvp error', 'MPI', '核对各 Rank 首条错误、MPI 路径与执行权限'),
+    (r'timed? out|timeoutexpired|connection refused', '连接或超时', '检查节点地址、通信网卡、端口与超时设置'),
+    (r'device (?:is )?busy|BUSY_ABORT', '占用', '核对调度与 npu-smi info，等待资源空闲'),
+    (r'check_result\s*[:=]\s*fail|^\s*\d+\s*\|.*\|\s*fail|校验失败', '校验', '检查输入、数据类型和算子结果'),
+    (r'size out of range|档位不符', '数据量', '核对支持范围和实际输出档位'),
+    (r'\[FAIL\]|\berror\b|\bfailed\b|Traceback', '其他异常', '查看上下文及对应 stderr'),
+]
+
+def diagnose(path):
+    if path.is_file():
+        files = [path]
+    elif path.is_dir():
+        files = sorted(f for f in path.rglob('*') if f.suffix in ('.err','.log','.txt')
+                       and f.is_file() and not f.is_symlink())
+        if (path/'rows.json').is_file() and not (path/'rows.json').is_symlink():
+            files.append(path/'rows.json')
+    else:
+        raise ValueError('找不到日志或结果目录')
+    if not files:
+        raise ValueError('目录无可诊断文件')
+    for f in files:
+        seen = set()
+        with f.open(errors='replace') as stream:
+            if f.name == 'rows.json':
+                rows = json.load(stream)
+                if not isinstance(rows, list) or any(not isinstance(r,list) or len(r)!=14 for r in rows):
+                    raise ValueError('rows.json 需要 14 列明细')
+                for i,r in enumerate(rows,1):
+                    if r[11] == 'FAIL':
+                        yield 'FAIL', f'{f} 第{i}项', f'{r[13]} {r[12]}'[:350]
+                continue
+            for n,line in enumerate(stream,1):
+                for pattern,kind,hint in RULES:
+                    if re.search(pattern,line,re.I):
+                        if kind not in seen:
+                            seen.add(kind)
+                            yield 'FAIL', f'{f}:{n} · {kind}', line.strip()[:240]+' → '+hint
+                        break
+    yield 'INFO', '扫描文件数', str(len(files))+'，未匹配规则不代表测试通过'
+
+def export(folder, name, rows):
+    folder.mkdir(parents=True, exist_ok=True)
+    doc = dict(version=VERSION, command=name, checks=rows)
+    (folder/(name+'.json')).write_text(json.dumps(doc, ensure_ascii=False, indent=2),encoding='utf8')
+    body = ''.join('<tr>'+''.join('<td>'+html.escape(str(v))+'</td>' for v in row)+'</tr>' for row in rows)
+    header = f'Ascend Bench {VERSION} · {name}'
+    (folder/(name+'.html')).write_text(f"""<!doctype html><meta charset="utf-8"><title>{header}</title>
+<style>body{{font:16px system-ui;margin:4%;color:#16354e}}td,th{{padding:10px;text-align:left;overflow-wrap:anywhere}}
+tr:nth-child(even){{background:#edf4fb}}table{{width:100%}}</style>
+<h1>{header}</h1><table><tr><th>状态</th><th>检查项 / 来源</th><th>证据与建议</th></tr>{body}</table>""",encoding='utf8')
+
+def cli(argv):
+    name = argv[0]
+    p = argparse.ArgumentParser(prog='ascend-bench '+name)
+    p.add_argument('--output', type=Path)
+    if name == 'doctor':
+        p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
+        p.add_argument('--mpi-home')
+        p.add_argument('--hccl-dir')
+    else:
+        p.add_argument('path', type=Path)
+    a = p.parse_args(argv[1:])
+    rows = list(doctor(a) if name=='doctor' else diagnose(a.path))
+    for row in rows:
+        print(*row, sep='  ')
+    folder = a.output or Path('reports')/datetime.now().strftime(name+'-%Y%m%d-%H%M%S-%f')
+    export(folder, name, rows)
+    print('报告目录', folder)
+    if any(row[0]=='FAIL' for row in rows):
+        raise SystemExit(1)

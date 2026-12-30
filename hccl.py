@@ -10,13 +10,15 @@ ENV=dict(HCCL_SOCKET_FAMILY='AF_INET',HCCL_HOST_SOCKET_PORT_RANGE='auto',
          ASCEND_GLOBAL_LOG_LEVEL='3',HCCL_BUFFSIZE='2048',HCCL_TEST_PROFILING='0')
 
 def arguments(p):
+    from diagnostics import discover
+    _, mpi, root = discover()
     p.add_argument('--ranks',type=int,choices=[16,32])
     p.add_argument('--hosts',default=os.getenv('BENCH_HOSTS',''))
     p.add_argument('--nic',default=os.getenv('BENCH_NIC',''))
     p.add_argument('--mode',default='default')
     p.add_argument('--op',default='all_reduce')
-    p.add_argument('--hccl-dir',default=os.getenv('BENCH_HCCL_DIR','/usr/local/Ascend/ascend-toolkit/latest/tools/hccl_test'))
-    p.add_argument('--mpi-home',default=os.getenv('BENCH_MPI_HOME','/usr/local/mpich'))
+    p.add_argument('--hccl-dir',default=str(root))
+    p.add_argument('--mpi-home',default=str(mpi))
 
 def menu(a,choose):
     while True:

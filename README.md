@@ -1,12 +1,12 @@
-# Ascend Bench V1.5
+# Ascend Bench V1.6
 
 用于昇腾 NPU 的命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**验证范围**　950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。HTML 页眉仍显示旧版 1.4，工具版本以本发布包为准。
+**验证范围**　V1.6 完成离线回归和历史日志回放，未新增真机测量。V1.5 在 950PR 单机 16 卡和双机 32 卡的 AIV、CCU 各完成一次 4KB AllReduce，四项数据校验通过。其余 10 个集合算子及全数据量组合尚未完成实机验证。
 
 ## 获取源码
 
-有仓库访问权限时可直接克隆。已有发布包可跳到「打包与分发」中的校验和解压步骤。
+公开仓库可直接克隆。已有发布包可跳到「打包与分发」中的校验和解压步骤。
 
 ```bash
 git clone https://github.com/RunhangZhang/ascend-bench.git
@@ -26,20 +26,66 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 和 command -v ascend-dmi-ub 指向正确版本。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
+## V1.6 环境自检
+
+换机器后先运行 doctor。它只检查本机，不启动打流、不连接对端、不安装依赖、不改系统配置。无需 32 卡。仅做离线分析可直接使用下一节的 diagnose。
+
+```bash
+./ascend-bench --version
+./ascend-bench doctor
+./ascend-bench doctor --target h2d
+./ascend-bench doctor --target hccl --output reports/preflight
+./ascend-bench doctor --target hccl --mpi-home /usr/local/mpich \
+  --hccl-dir /usr/local/Ascend/ascend-toolkit/latest/tools/hccl_test
+```
+
+| 检查范围 | 内容 |
+| --- | --- |
+| 全部目标 | 系统、Python、CANN 目录、可识别的 CANN/驱动/固件版本、npu-smi 健康和占用、libascendcl |
+| p2p、h2d、d2h | ascend-dmi 和 ascend-dmi-ub，覆盖目标下所有后端 |
+| flops | ascend-dmi |
+| hccl | mpirun、Hydra 提示、11 个算子程序、libhccl |
+| p2p、hccl | 额外检查 liburma |
+
+- 默认目标 all。只有设备健康为 OK、明确无进程且未发现冲突时才计入健康空闲数。占用或信息不全显示 WARN。该快照不提供资源预约，实际执行仍须复查。
+- CANN 搜索 ASCEND_HOME_PATH、ASCEND_TOOLKIT_HOME、ASCEND_HOME 和 /usr/local/Ascend 下常用目录。HCCL 从各目录的 tools/hccl_test 查找。MPI 优先 MPI_HOME 或默认 /usr/local/mpich，其后才尝试 PATH。显式参数优先于 BENCH_MPI_HOME、BENCH_HCCL_DIR，后两者优先于自动发现。实际 hccl 命令共用发现逻辑。使用多套环境时请核对 --dry-run 的路径，避免误用 Open MPI。
+- 通过 LD_LIBRARY_PATH 和常用目录查找动态库。如有 readelf，还会静态检查工具的 ELF 直接依赖。未完整模拟加载器缓存、RUNPATH 或传递依赖，找不到库时给出 WARN，找到文件也不能保证 ABI 兼容。
+- 启动器会加载上文列出的环境脚本。如果脚本本身报错，可运行 `python3 bench.py doctor` 核对当前 shell 环境。
+
+## 离线诊断历史日志
+
+```bash
+./ascend-bench diagnose /path/to/all_reduce_aiv.log
+./ascend-bench diagnose results/实际批次 --output reports/triage
+```
+
+单文件可直接传路径。目录递归扫描 .log、.err、.txt，并读取顶层 rows.json 中的失败记录。识别 HCCL 非零 retcode、MPI 中断、动态库加载错误、连接超时、设备占用、校验和数据量异常等。每份日志按类别保留首条命中及行号，原始文件保持不变。诊断会包含旧重试、预热日志等历史异常；当前批次状态以 status 为准。命中表示需要核查，不能仅凭 retcode 19 判定为硬件故障。无命中也不证明测试通过。
+
+两个子命令默认在 reports 下新建带时间戳的目录，写出 doctor.json 和 doctor.html 或 diagnose.json 和 diagnose.html。指定 --output 时会覆盖同名报告。JSON 中 checks 的每行依次为状态、项目或位置、证据及提示。退出码 0 表示无 FAIL，1 表示有 FAIL 或输入、运行错误，参数解析错误为 2。报告可能包含路径和日志原文，分享前请脱敏。
+
+## 离线回归与持续集成
+
+```bash
+python3 -m unittest
+bash package.sh
+```
+
+测试使用模拟设备和精简日志，不会调用真实 MPI 或占卡。源码仓库的 [ci/check.yml](ci/check.yml) 是待启用的 GitHub Actions 模板，可由拥有工作流写入权限的维护者复制至 .github/workflows/check.yml 并提交。启用后，主分支推送、版本标签和 PR 会在 Python 3.9、3.12 上测试、打包、解压复验并保留构建产物。发布 Release 为单独步骤。
+
 ## 打包与分发
 
 在源码目录运行以下命令。打包机需要 Bash 和 Python 3.9+，无需 NPU 或 CANN。脚本先执行离线单元测试，再按文件清单生成 ZIP 并校验，重复运行会更新同名产物。
 
 ```bash
 bash package.sh
-ls dist/Ascend-Bench-v1.5.zip*
+ls dist/Ascend-Bench-v1.6.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v1.5.zip.sha256
-unzip Ascend-Bench-v1.5.zip
+sha256sum -c Ascend-Bench-v1.6.zip.sha256
+unzip Ascend-Bench-v1.6.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
