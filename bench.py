@@ -346,6 +346,9 @@ def main():
     import insights
     if sys.argv[1:2]==['--developer'] and sys.argv[2:3] and sys.argv[2] in ('web','run','doctor','templates','suite','accept'):
         sys.argv.append(sys.argv.pop(1))
+    if sys.argv[1:2]==['report-template']:
+        import report_templates
+        return report_templates.cli(sys.argv[2:])
     if sys.argv[1:2]==['accept']:
         import acceptance
         return acceptance.cli(sys.argv[2:],sys.modules[__name__])

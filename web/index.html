@@ -60,8 +60,25 @@
 <p id="acceptHint"></p>
 <div id="runList"><h2>历史来源</h2><p>可多选批次和单项。同一原始目录只计一次。请确认主机、版本和拓扑可比。</p>
 <div id="sourceList"></div></div>
-</div><div class="panel"><h2>交付文件</h2><p>自动生成 Excel 和 HTML。上传银河 PR 原表后，额外生成回填副本。</p>
-<label>银河 PR 原始工作簿（可选）<input id="galaxy" type="file" accept=".xlsx"></label>
+</div><div class="panel"><h2>交付文件</h2><p>自动生成 Excel 和 HTML。选择模板后额外生成 Excel 回填副本。</p>
+<label>报告模板<select id="library"></select></label>
+<details id="reportEditor"><summary>报告模板管理</summary>
+<div class="row"><button class="light" id="editTpl">编辑所选</button><button class="light" id="defaultTpl">设为默认</button><button class="light" id="clearTpl">取消默认</button><button class="light" id="deleteTpl">删除所选</button></div>
+<label>项目 / 模板名称<input id="tplName" placeholder="如 东莞 16P 验收"></label>
+<label>保存工作簿（编辑时留空沿用原文件）<input type="file" id="tplFile" accept=".xlsx"></label>
+<label>回填方式<select id="tplMode"><option value="auto">银河 PR 自动识别</option><option value="custom">自定义指标映射</option></select></label>
+<div id="customRules" hidden>
+<p>带 * 必填。其他条件留空匹配任意值，匹配多组时跳过。按性能验收表前八列填写，或从历史报告选择指标。</p>
+<label>读取历史 acceptance.json（仅浏览器本地读取）<input type="file" id="metricFile" accept=".json"></label>
+<select id="metricPick"><option value="">手动填写</option></select>
+<div id="mapRows"></div>
+<button id="addMap" class="light">添加映射</button>
+</div>
+<label class="check"><input id="tplDefault" type="checkbox">保存后设为默认</label>
+<div class="row"><button id="saveTpl">保存模板</button><button class="light" id="resetTpl">清空编辑区</button></div>
+<p id="tplStatus" role="status"></p>
+</details>
+<label>临时上传银河 PR 原始工作簿（优先于所选模板）<input id="galaxy" type="file" accept=".xlsx"></label>
 <label>P2P 回填卡对（可选）<input id="fillPair" placeholder="例如 2,3 · 留空时跳过多卡对冲突"></label>
 <label class="check"><input id="overwrite" type="checkbox">允许在副本内替换匹配的已有数字</label>
 <p>默认只填空白格。请核对模板对应的设备、卡对和口径，原文件不会被改写。</p>

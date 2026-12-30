@@ -1,6 +1,8 @@
-# Ascend Bench V2.3
+# Ascend Bench V2.4
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
+
+**V2.4 验证范围**　109 项离线测试通过。浏览器模拟验证默认模板保存、映射编辑及下载，读回自定义单元格。Shell 使用银河 PR 原表和模拟样本回填 102 格。未连接真实 NPU。
 
 **V2.3 验证范围**　101 项离线测试通过。浏览器模拟验证全测、合并、补测、原表上传和下载。使用历史记录复算均值，使用模拟样本在银河 PR 原表副本上逐格校验 102 个写入位置。本版没有连接真实 NPU。
 
@@ -32,6 +34,51 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。确认 command -v ascend-dmi 指向正确版本。开发者扩展见下文。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
+## V2.4 报告模板管理
+
+首次保存项目工作簿后，Web 和 Shell 可共用同一份默认模板。选择测试方案、合并历史或补测缺失项时均可回填。测试方案决定采集哪些数据，报告模板决定把已有结果写到哪里。
+
+### Web 快速上手
+
+1. 打开「性能验收报告 → 交付文件 → 报告模板管理」。输入唯一名称，例如「东莞 16P」，选择可信的 .xlsx 文件（最大 8 MiB，无宏、无加密）。
+2. 之前的银河 PR 原表选「银河 PR 自动识别」。其他项目选「自定义指标映射」，先从以前的报告下载 acceptance.json，在这里读取、选择指标、点击「添加映射」，填入工作表名和目标格，例如「实测」和 B2。也可直接点「添加映射」手填。每个目标格添加一条。
+3. 勾选「保存后设为默认」，点击「保存模板」。以后打开验收页会预选默认项。可以切换其他项目、选择「不回填」或临时上传银河 PR 原表。临时上传优先。
+4. 首次建议合并已有数据，下载 project.xlsx（自定义）或 galaxy.xlsx（银河 PR），核对 acceptance.xlsx 的「报告模板」和「回填记录」。确认后再做整批测试。
+5. 修改映射时，选择模板并点「编辑所选」。不上传新文件即可沿用原工作簿，换名称保存可另存为新项目。同名替换需要确认。支持切换默认、取消默认和删除。删除默认模板后需重新指定默认项。
+
+![Web 报告模板管理](docs/report-templates.png)
+
+### Shell 示例
+
+交互菜单进入「13 性能验收报告 → 4 报告模板管理」后输入下列 report-template 后面的子命令。也可直接执行以下命令。文件名和历史目录请换成自己的路径。
+
+```bash
+./ascend-bench report-template save 银河PR 原表.xlsx --default
+./ascend-bench report-template list
+./ascend-bench accept --history results/旧批次
+
+# 自定义模板中需要有名为「实测」的工作表
+cat > mapping.json <<'JSON'
+[
+  {"sheet":"实测","cell":"B2","kind":"h2d","backend":"default","metric":"latency","group":"8","device":"8","size":"4096","item":"时延","unit":"ns"},
+  {"sheet":"实测","cell":"C2","kind":"d2h","metric":"latency","device":"8","size":"4096","unit":"ns"}
+]
+JSON
+./ascend-bench report-template save 项目B 项目B.xlsx --mapping mapping.json
+./ascend-bench report-template show 项目B
+./ascend-bench accept --history results/旧批次 --report-template 项目B
+./ascend-bench report-template default 项目B
+./ascend-bench accept --history results/旧批次 --no-template
+# 可选管理操作
+# ./ascend-bench report-template save 项目B 新版.xlsx --mapping mapping.json --replace
+# ./ascend-bench report-template clear
+# ./ascend-bench report-template delete 项目B
+```
+
+- 映射为 1–1000 条 JSON 对象组成的数组，值均为字符串。sheet、cell、kind、metric、unit 必填。kind、backend、metric、group、device、size、item、unit 依次对应「性能验收」前八列，按原值精确匹配，size 使用字节数或精度。可选字段省略或留空即不限制。不会换算单位。
+- 每格只接收唯一匹配且样本充足的指标原始均值。无样本或匹配多组会跳过并记录。不允许重复目标格，合并区域请选左上角。默认只写空格，--overwrite 允许更新副本里的数字，公式和文字保留。自定义模板由 openpyxl 读写，请先用副本检查复杂图形、控件和其他扩展格式。银河 PR 自动模式继续直接更新原表 XML。
+- 默认库在运行工具的服务器账户下 ~/.ascend-bench/report-templates/library.db，可设置 BENCH_REPORT_TEMPLATES 指定目录。容器重建前请挂载持久目录。Web 与 Shell 需指向同一个库。库中含原表，Web 测试任务目录也会保存模板快照。请限制目录和 Web 访问码的使用范围，登录用户可管理共享模板。删除模板不会清除既有报告及任务快照。
+
 ## V2.3 性能验收报告
 
 Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个历史批次合并、补齐缺失的成功轮次，以及在银河 PR 工作簿副本中回填指标。先安装 requirements.txt 中的 PyYAML 和 openpyxl。验收输入为本工具生成的原始 rows.json 和关联任务元数据，单独的历史 Excel 汇总表不能代替原始样本。
@@ -41,7 +88,7 @@ Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个
 1. 打开「性能验收报告」。选择「合并历史」可在只读服务中使用，不启动设备测试。勾选历史批次或单项，选择「仅历史 · 全部指标」即可合并。选择具体目标方案时只统计方案要求的指标并列出缺样项。
 2. 要跑新数据，先在「测试中心」选择已分配的空闲卡，回到「性能验收报告」选择「一键测试」或「复用历史 · 仅补缺失项」，选择目标方案。按需勾选「沿用测试中心顶部选卡」。未勾选时使用模板原有卡号。整机方案保留固定卡组，请勿替换。
 3. 自定义方案可先在「测试中心 → 方案与验收」载入 YAML 或标准测试方案 Excel，完成编辑后应用，再选「测试中心当前 YAML」。验收规格可单独选择。方案内手工目标优先。
-4. 如需回填，请上传可信的银河 PR 原始 .xlsx 工作簿。多卡对可填写有向卡对，例如 2,3。默认保留已有数值，勾选允许替换后才会更新副本中匹配的数字。
+4. 如需回填，可选择已保存的报告模板或上传可信的银河 PR 原始 .xlsx 工作簿。多卡对可填写有向卡对，例如 2,3。默认保留已有数值，勾选允许替换后才会更新副本中匹配的数字。
 5. 合并后直接下载报告。全测和补测请先预览命令、确认卡号和资源使用权，再启动。完成后从「历史报告」选择路径含 /acceptance/ 的报告。若没有缺失项，会直接出表。
 
 ![模拟设备下只补测 D2H 的预览](docs/acceptance.png)
@@ -66,7 +113,7 @@ Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个
   --history results/batch-A results/batch-B --galaxy ./galaxy-original.xlsx
 ```
 
-`--action` 支持 merge（默认）、test 和 missing。test 不接收历史数据。missing 至少需要一份历史来源。可用 --profile 指定已保存的硬件规格，用 --output 指定结果根目录。--overwrite 仅允许在银河 PR 副本中更新已有数字。--dry-run 只预览，不生成最终报告。验收方案需要固定卡号，避免 auto 导致历史匹配和执行卡号不一致。
+`--action` 支持 merge（默认）、test 和 missing。test 不接收历史数据。missing 至少需要一份历史来源。可用 --profile 指定已保存的硬件规格，用 --output 指定结果根目录。--overwrite 仅允许在工作簿副本中更新已有数字。--dry-run 只预览，不生成最终报告。验收方案需要固定卡号，避免 auto 导致历史匹配和执行卡号不一致。
 
 ### 测试范围
 
@@ -609,14 +656,14 @@ bash package.sh
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v2.3.zip*
+ls dist/Ascend-Bench-v2.4.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v2.3.zip.sha256
-unzip Ascend-Bench-v2.3.zip
+sha256sum -c Ascend-Bench-v2.4.zip.sha256
+unzip Ascend-Bench-v2.4.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run

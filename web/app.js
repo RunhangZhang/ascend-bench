@@ -567,6 +567,7 @@ async function loadAcceptance(){
  $('acceptProfile').value=profile||$('profile').value;
  $('acceptIds').textContent=selected().join(', ')||'未选择';
  acceptOptions();
+ await refreshLibrary();
  const rows=await api('sources');
  $('sourceList').replaceChildren(...rows.map(r=>{
   const line=document.createElement('label'),box=document.createElement('input');
@@ -593,11 +594,9 @@ $('makeReport').onclick=run(async()=>{
   if(!body.selection.length)throw Error('请在测试中心顶部选卡');
  }
  const file=$('galaxy').files[0];
- if(file){
-  if(file.size>8*1024*1024)throw Error('原表最大 8 MiB');
-  body.template=await new Promise((resolve,reject)=>{
-   const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('读取失败'));r.readAsDataURL(file);
-  });
+ if(!file)body.library=$('library').value;
+ if(file||body.library){
+  if(file)body.template=await templateBytes(file);
   body.overwrite=$('overwrite').checked;body.pair=$('fillPair').value.trim();
  }
  $('makeReport').disabled=true;
@@ -623,3 +622,70 @@ $('acceptStart').onclick=run(async()=>{
  const ticket=acceptToken;resetAccept();
  update(await api('start',{ticket,confirm:true}));await tab('jobs');
 });
+
+const mapFields=['kind','backend','metric','group','device','size','item','unit','sheet','cell'];
+const mapLabels=['类型 *','方式','指标 *','设备组','设备或卡对','字节或精度','项目','单位 *','工作表 *','单元格 *'];
+let editSource='';
+function templateBytes(file){
+ if(file.size>8*1024*1024)throw Error('原表最大 8 MiB');
+ return new Promise((resolve,reject)=>{
+  const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('读取失败'));r.readAsDataURL(file);
+ });
+}
+async function refreshLibrary(req={},pick){
+ const {items}=await api('report-templates',req);
+ list('library',[['','不回填'],...items.map(t=>[t.name,(t.default?'默认 · ':'')+t.name+' · '+(t.count?t.count+' 条映射':'银河 PR')])]);
+ $('library').value=pick??items.find(t=>t.default)?.name??'';
+ resetAccept();
+}
+function addMap(rule={}){
+ const row=document.createElement('fieldset');
+ mapFields.forEach((key,i)=>{
+  const label=document.createElement('label'),input=document.createElement('input');
+  label.textContent=mapLabels[i];input.name=key;input.value=rule[key]??'';
+  input.placeholder=['h2d','default','latency','8','8','4096','时延','ns','Sheet1','B2'][i];
+  label.append(input);row.append(label);
+ });
+ const del=document.createElement('button');del.textContent='移除';del.className='light';
+ del.onclick=()=>row.remove();row.append(del);$('mapRows').append(row);
+}
+$('metricFile').onchange=run(async()=>{
+ const f=$('metricFile').files[0];if(!f)return;
+ const rows=JSON.parse(await f.text()).tables['性能验收'].slice(1);
+ list('metricPick',[['','手动填写'],...rows.map(r=>[JSON.stringify(r.slice(0,8)),r.slice(0,8).join(' / ')])]);
+});
+$('addMap').onclick=()=>{
+ const values=JSON.parse($('metricPick').value||'[]');
+ addMap(Object.fromEntries(values.map((v,i)=>[mapFields[i],v])));
+};
+$('tplMode').onchange=()=>{$('customRules').hidden=$('tplMode').value!=='custom';};
+function clearEditor(){
+ editSource='';$('tplName').value=$('tplFile').value=$('tplStatus').textContent='';
+ $('tplDefault').checked=false;$('tplMode').value='auto';$('tplMode').onchange();$('mapRows').replaceChildren();
+}
+$('resetTpl').onclick=clearEditor;
+$('editTpl').onclick=run(async()=>{
+ const t=await api('report-templates',{op:'show',name:$('library').value});
+ clearEditor();editSource=$('tplName').value=t.name;
+ $('tplMode').value=t.rules?'custom':'auto';$('tplMode').onchange();
+ (t.rules||[]).forEach(addMap);$('tplStatus').textContent='工作表 · '+t.sheets.join('、');
+});
+$('saveTpl').onclick=run(async()=>{
+ const name=$('tplName').value.trim(),file=$('tplFile').files[0];
+ if(!name||(!file&&!editSource))throw Error('请填写模板名称并上传文件或先编辑所选模板');
+ const replace=Array.from($('library').options).some(o=>o.value===name);
+ if(replace&&!confirm('替换已保存的模板「'+name+'」及映射？'))return;
+ const rules=$('tplMode').value==='auto'?null:Array.from($('mapRows').children,
+  row=>Object.fromEntries(Array.from(row.querySelectorAll('input'),x=>[x.name,x.value.trim()])));
+ await refreshLibrary({op:'save',name,replace,rules,source:editSource,default:$('tplDefault').checked,file:file?await templateBytes(file):''},name);
+ clearEditor();$('galaxy').value='';$('tplStatus').textContent='已保存并选用 '+name;
+});
+for(const op of ['default','clear','delete']){
+ $(op+'Tpl').onclick=run(async()=>{
+  const name=$('library').value;
+  if(op!=='clear'&&!name)throw Error('请先选择已保存模板');
+  if(op==='delete'&&!confirm('删除模板「'+name+'」及映射？'))return;
+  await refreshLibrary({op,name});if(op==='delete')clearEditor();
+  $('tplStatus').textContent=op==='delete'?'已删除':op==='clear'?'已取消默认':'默认模板 · '+name;
+ });
+}

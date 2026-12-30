@@ -33,7 +33,7 @@ BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
 REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
-DOWNLOADS = {'acceptance.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+DOWNLOADS = {'acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
              '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
@@ -230,7 +230,7 @@ class Platform:
         if not cfg and action!='merge':
             raise ValueError('请先选择测试方案')
         ctx,todo,note=acceptance.prepare(cfg,acceptance.collect(paths),action,bench,self.developer,
-                                         data.get('template',''),data.get('overwrite') is True,data.get('pair',''))
+                                         data.get('template',''),data.get('overwrite') is True,data.get('pair',''),data.get('library',''))
         if not cfg and data.get('profile'):
             ctx['config']=dict(profile=hardware.load(data['profile']))
         if todo:
@@ -399,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get_content_type()!='application/json':
                 return self.respond({'error':'请求来源或类型错误'},code=403)
             size = int(self.headers.get('Content-Length','0'))
-            if not 0<size<=(12*1024**2 if url=='/api/accept' else 524288):
+            if not 0<size<=(12*1024**2 if url in ('/api/accept','/api/report-templates') else 524288):
                 raise ValueError('无效请求长度')
             data = json.loads(self.rfile.read(size))
             if not isinstance(data,dict):
@@ -412,6 +412,11 @@ class Handler(BaseHTTPRequestHandler):
         if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
             return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
         if post:
+            if url=='/api/report-templates':
+                import report_templates
+                if data.get('op')=='resolve':
+                    raise ValueError('未知操作')
+                return self.respond(report_templates.manage(data))
             if url=='/api/accept':
                 return self.respond(app.acceptance(data))
             if url=='/api/network':

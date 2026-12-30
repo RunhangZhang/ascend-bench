@@ -13,6 +13,7 @@ from statistics import mean
 
 import batch
 import galaxy
+import report_templates
 import hardware
 import hccl
 import insights
@@ -102,7 +103,7 @@ def retry_task(item,job,repeat):
     return t
 
 
-def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,pair=''):
+def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,pair='',library=''):
     try:
         import openpyxl
     except ImportError as exc:
@@ -123,7 +124,15 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
         row[0][0]=='hccl' and row[0][3].startswith('32P') for row in rec['samples'])}
     if len(peers)>1:
         raise ValueError('双机 HCCL 对端不一致，请分别验收')
-    if template:
+    rules=None
+    name=''
+    if template and library:
+        raise ValueError('请选择已保存的模板或上传一次性原表')
+    if not template and library!='':
+        template,rules,name=report_templates.manage(dict(op='resolve',name=library))
+    if overwrite and not template:
+        raise ValueError('覆盖需要先指定模板')
+    if template and not name:
         galaxy.fill(base64.b64decode(template,validate=True),{})
     data,_=index(records)
     targets={}
@@ -189,8 +198,10 @@ def prepare(cfg,records,action,app,developer=False,template='',overwrite=False,p
     if todo and cfg.get('profile'):
         todo['profile']=cfg['profile']
     context=dict(action=action,records=records,targets=[[list(k),v] for k,v in targets.items()],
-                 config=cfg,template=template,overwrite=overwrite,pair=pair)
+                 config=cfg,rules=rules,library=name,template=template,overwrite=overwrite,pair=pair)
     note=f'历史来源 {len(records)} · 已有 {len(data)} 组 · 计划 {len(targets)} 组 · 缺样 {missing} 组'
+    if name:
+        note+=' · 报告模板 '+name
     return context,todo,note
 
 
@@ -234,8 +245,16 @@ def write(context,out,new=None):
     if context['template']:
         pair=context.get('pair')
         fill_values={k:v for k,v in accepted.items() if k[0]!='p2p' or not pair or k[3]==pair}
-        raw,log=galaxy.fill(base64.b64decode(context['template']),fill_values,context['overwrite'])
-        (out/'galaxy.xlsx').write_bytes(raw)
+        source=base64.b64decode(context['template'])
+        if context.get('rules'):
+            raw,log=report_templates.custom(source,context['rules'],fill_values,context['overwrite'])
+            filename='project.xlsx'
+        else:
+            raw,log=galaxy.fill(source,fill_values,context['overwrite'])
+            filename='galaxy.xlsx'
+        (out/filename).write_bytes(raw)
+        if context.get('library'):
+            tables['报告模板']=[['模板名称','文件','自定义映射数'],[context['library'],filename,len(context.get('rules') or [])]]
         tables['回填记录']=log
     summary=f'共 {len(table)-1} 组 · 达标 {sum(r[12]=="达标" for r in table[1:])} · 未达标 {sum(r[12]=="未达标" for r in table[1:])} · 缺样 {len(gaps)-1}'
     if '回填记录' in tables:
@@ -275,7 +294,10 @@ def cli(argv,app):
     p.add_argument('config',nargs='?',type=Path)
     p.add_argument('--action',choices=['merge','test','missing'],default='merge')
     p.add_argument('--history',type=Path,nargs='+',action='extend',default=[])
-    p.add_argument('--galaxy',type=Path)
+    choice=p.add_mutually_exclusive_group()
+    choice.add_argument('--galaxy',type=Path)
+    choice.add_argument('--report-template',help='已保存的项目模板名，省略时使用默认模板')
+    choice.add_argument('--no-template',dest='report_template',action='store_const',const='')
     p.add_argument('--galaxy-pair',default='',help='原表 P2P 只使用指定有向卡对，如 2,3')
     p.add_argument('--overwrite',action='store_true')
     p.add_argument('--profile')
@@ -285,8 +307,6 @@ def cli(argv,app):
     p.add_argument('--yes',action='store_true')
     p.add_argument('--output',type=Path,default=Path('results'))
     args=p.parse_args(argv)
-    if args.overwrite and not args.galaxy:
-        p.error('--overwrite 需要 --galaxy')
     if args.galaxy and args.galaxy.stat().st_size>8*1024**2:
         p.error('原表最大 8 MiB')
     if args.action=='test' and args.history:
@@ -299,7 +319,7 @@ def cli(argv,app):
     if cfg and args.profile:
         hardware.attach(cfg,args.profile)
     template=base64.b64encode(args.galaxy.read_bytes()).decode() if args.galaxy else ''
-    ctx,todo,note=prepare(cfg,collect(args.history),args.action,app,args.developer,template,args.overwrite,args.galaxy_pair)
+    ctx,todo,note=prepare(cfg,collect(args.history),args.action,app,args.developer,template,args.overwrite,args.galaxy_pair,args.report_template)
     if args.profile and not cfg:
         ctx['config']=dict(profile=hardware.load(args.profile))
     print(note)
@@ -317,8 +337,16 @@ def cli(argv,app):
 
 def menu(app,developer):
     import shlex
-    print('1 合并历史   2 一键测试   3 补测缺失项')
-    action={'1':'merge','2':'test','3':'missing'}.get(input('选择操作，回车返回 > ').strip())
+    print('1 合并历史   2 一键测试   3 补测缺失项   4 报告模板管理')
+    print('管理命令示例  save 项目A 表格.xlsx --mapping 映射.json --default | list | show 名称 | default 名称 | clear | delete 名称')
+    choice=input('选择操作，回车返回 > ').strip()
+    if choice=='4':
+        try:
+            report_templates.cli(shlex.split(input('report-template > ')) or ['list'])
+        except SystemExit:
+            pass
+        return
+    action={'1':'merge','2':'test','3':'missing'}.get(choice)
     if not action:
         return
     argv=['--action',action]+(['--developer'] if developer else [])
@@ -334,9 +362,17 @@ def menu(app,developer):
     profile=input('硬件规格名称，回车保留 > ').strip()
     if profile:
         argv+=['--profile',profile]
-    source=input('银河 PR .xlsx 路径，回车跳过 > ').strip()
-    if source:
-        argv+=['--galaxy',source]
+    items=report_templates.manage({})['items']
+    for item in items:
+        print('*' if item['default'] else '-',item['name'])
+    source=input('模板名称，回车用默认，- 跳过，@路径 临时上传银河 PR > ').strip()
+    if source=='-':
+        argv+=['--no-template']
+    elif source or any(i['default'] for i in items):
+        if source.startswith('@'):
+            argv+=['--galaxy',source[1:]]
+        elif source:
+            argv+=['--report-template',source]
         pair=input('回填 P2P 卡对，例如 2,3（回车跳过冲突）> ').strip()
         if pair:
             argv+=['--galaxy-pair',pair]
