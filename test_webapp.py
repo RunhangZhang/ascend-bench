@@ -96,7 +96,8 @@ class WebTests(unittest.TestCase):
                 ui.start(dict(ticket=ticket,confirm=True))
             launch.assert_not_called()
 
-    def test_control(self):
+    @patch('environment.issue',return_value='')
+    def test_control(self, _issue):
         with patch('runner.snapshot',return_value=FREE),patch('subprocess.Popen') as launch:
             launch.return_value.poll.return_value=None
             ticket=self.app.prepare(YAML)['ticket']

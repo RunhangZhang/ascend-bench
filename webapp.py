@@ -27,6 +27,8 @@ import diagnostics
 import environment
 import insights
 import runner
+import scenarios
+import selection
 from version import VERSION
 
 BASE = Path(__file__).resolve().parent
@@ -89,7 +91,7 @@ class Platform:
         if not self.doctor_lock.acquire(blocking=False):
             raise ValueError('已有环境诊断正在执行')
         try:
-            opts = argparse.Namespace(target=target,mpi_home=None,
+            opts = argparse.Namespace(target=target,mpi_home=None,edition=data.get('edition','auto'),
                                       hccl_dir=None,skip_ub=data.get('skip_ub') is True,required_ports={})
             checks=list(diagnostics.doctor(opts))
             folder=self.root/('doctor-'+stamp())
@@ -117,6 +119,14 @@ class Platform:
             self.cache = (time.monotonic(),data)
             return data
 
+    def pick(self,data):
+        status=self.monitor()
+        if status['error']:
+            raise ValueError(status['error'])
+        idle={c['id'] for c in status['cards'] if c['idle'] and c['allowed']}
+        return selection.choose(idle, count=data.get('count'),pool=data.get('pool'),
+                                strategy=data.get('strategy','first'),allowed=self.allowed)
+
     def suite(self,data):
         import base64
         import suites
@@ -127,8 +137,10 @@ class Platform:
                 path=Path(tmp)/'suite.yaml'
                 path.write_text(data['yaml'])
                 cfg=batch.load_config(path)
-        if not isinstance(cfg,dict) or not isinstance(cfg.get('tests'),list):
-            raise ValueError('需要测试方案')
+        if 'profile' in data and isinstance(cfg,dict):
+            cfg.pop('profile',None)
+            hardware.attach(cfg,data.get('profile'))
+        cfg=batch.normalize(cfg,allowed=self.allowed)
         if 'indices' in data:
             cfg=suites.select(cfg,data['indices'],data.get('devices',''))
             for item,limit in zip(cfg['tests'],data.get('limits',[])):
@@ -155,9 +167,6 @@ class Platform:
                     if ranks!=len(ids) or ids!=sorted(ids,key=int):
                         raise ValueError(f'第 {i} 项 HCCL 需要按升序选择 {ranks} 张卡')
             cfg=suites.select(cfg,list(range(1,len(tasks)+1)),','.join(ids))
-        if 'profile' in data:
-            cfg.pop('profile',None)
-            hardware.attach(cfg,data.get('profile'))
         text=batch.dump_config(cfg)
         plan=self.plan(text)
         response=dict(yaml=text,rows=suites.flatten(cfg),name=plan['name'])
@@ -172,6 +181,10 @@ class Platform:
             path = Path(tmp)/'test.yaml'
             path.write_text(text)
             cfg = batch.load_config(path)
+        frozen=batch.normalize(cfg,allowed=self.allowed)
+        if frozen is not cfg:
+            cfg=frozen
+            text=batch.dump_config(cfg)
         if isinstance(cfg,dict) and isinstance(cfg.get('tests'),list):
             for item in [cfg.get('settings',{}),*cfg['tests']]:
                 if not isinstance(item,dict):
@@ -184,7 +197,7 @@ class Platform:
                         if selection=='auto':
                             raise ValueError('网页执行需固定具体卡号，请将 auto 改为设备列表')
                         cardset(selection)
-        name,tasks = batch.prepare(cfg,argparse.Namespace(devices=None,dry_run=True),bench)
+        name,tasks = batch.plan_fixed(cfg,True,bench)
         commands,ids,issues = [],set(),[]
         tools = set()
         total = 0
@@ -192,7 +205,8 @@ class Platform:
             commands.append(hardware.summary(cfg['profile']))
         for a,jobs,row in tasks:
             devices=a.pair.replace(',', ' → ') if a.kind=='p2p' else row['devices']
-            commands.append(f"{row['name']} · 设备 {devices} · 预热 {a.warmup} · 重复 {a.repeat} · {dispatch.describe(a,jobs)}")
+            policy=a.edition if a.kind!='hccl' else 'HCCL'
+            commands.append(f"{row['name']} · 设备 {devices} · 预热 {a.warmup} · 重复 {a.repeat} · {policy} · {dispatch.describe(a,jobs)}")
             commands.append(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
             if a.kind=='hccl' and a.ranks==32:
                 if not self.peer or a.hosts.split(',')[1]!=self.peer:
@@ -200,7 +214,7 @@ class Platform:
             for job in jobs:
                 ids.update(job[6])
                 if a.kind!='hccl':
-                    tools.add(environment.tool(a.kind,job[1]))
+                    tools.add(environment.tool(a.kind,job[1],a.edition))
             total += row['planned']
             item=cfg['tests'][row['id']-1]
             if 'target' in item:
@@ -212,7 +226,7 @@ class Platform:
                 commands.append(f'仅展示前 50 种，共 {len(jobs)} 种命令')
         if not ids<=self.allowed:
             issues.append('超出本服务授权卡组，请核对 --allow-devices')
-        return dict(name=name,devices=sorted(ids,key=int),total=total,commands='\n'.join(commands),
+        return dict(name=name,yaml=text,devices=sorted(ids,key=int),total=total,commands='\n'.join(commands),
                     issues=issues, tasks=len(tasks),
                     toolIssues=[e for tool in sorted(tools) if (e:=environment.issue(tool))])
 
@@ -263,7 +277,7 @@ class Platform:
             self.previews = {k:v for k,v in self.previews.items() if now-v[0]<=300}
             if len(self.previews) >= 16:
                 self.previews.pop(next(iter(self.previews)))
-            self.previews[key] = (now,text,plan,context)
+            self.previews[key] = (now,plan['yaml'],plan,context)
             return dict(plan, ticket=key)
 
     def start(self, data):
@@ -280,6 +294,8 @@ class Platform:
                 raise ValueError(' / '.join(plan['issues']))
             if not set(plan['devices'])<=runner.idle(runner.snapshot()):
                 raise ValueError('目标卡占用、异常或状态不明，未启动')
+            if plan['toolIssues']:
+                raise ValueError(' / '.join(plan['toolIssues']))
             folder = self.root/('web-'+stamp())
             folder.mkdir(mode=0o700,parents=True)
             cfg = folder/'suite.yaml'
@@ -456,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(result)
             if url=='/api/suite':
                 return self.respond(app.suite(data))
+            if url=='/api/pick':
+                return self.respond(app.pick(data))
             if url=='/api/doctor':
                 return self.respond(app.doctor(data))
             if url=='/api/plan':
@@ -475,11 +493,14 @@ class Handler(BaseHTTPRequestHandler):
             if url=='/api/control' and data.get('action') in MODES:
                 return self.respond(app.control(data['action'],data.get('id')))
         elif url=='/api/info':
-            return self.respond(dict(version=VERSION,profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
+            caps=environment.capabilities()
+            return self.respond(dict(version=VERSION,capabilities=caps,scenarios=scenarios.catalog(),
+                                     profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
                                      descriptions=catalog.HELP,metrics=catalog.METRICS,levels=catalog.LEVELS,
                                      counts=catalog.COUNTS,operations=catalog.OPS,allowed=sorted(app.allowed,key=int),templates=app.templates,
                                      dmiUB=str(environment.dmi_path(True) or '未发现'),
-                                     toolIssues=[e for name in (environment.STANDARD,environment.UB) if (e:=environment.issue(name))],
+                                     toolIssues=[item['issue'] for name,item in caps['tools'].items() if item['issue'] and
+                                                 (name!=environment.UB or caps['edition']!='commercial')],
                                      cann=str(diagnostics.discover()[0]),dmi=str(environment.dmi_path() or '未发现')))
         elif url=='/api/devices':
             return self.respond(app.monitor())

@@ -13,12 +13,20 @@
 <button class="live" id="badge" data-tab="jobs">本机服务</button></header>
 <main><div id="notice" role="alert" hidden></div>
 <div id="workspace" class="top row">
-<div class="tabs"><button data-tab="home" class="selected" id="formTab">快速测试</button><button data-tab="projects">项目验收</button><button id="yamlTab">方案与 YAML</button></div>
+<div class="tabs"><button data-tab="home" class="selected" id="formTab">快速测试</button><button id="sceneTab">场景测试</button><button data-tab="projects">项目验收</button><button id="yamlTab">方案与 YAML</button></div>
 <div class="line"><button class="link" id="openDoctor"><span id="fleet"></span><span id="health" class="status"></span> ›</button><button class="link" id="refresh" title="刷新设备" aria-label="刷新设备">↻</button></div>
 </div>
 <div class="top row" id="envTabs" hidden><div class="tabs"><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button></div><button class="link" id="backWork">返回工作台 →</button></div>
 <section id="home">
 <div class="dash" id="workGrid"><div class="panel sheet">
+<div class="edition row" id="editionBar">
+<label>测试工具<select id="edition"><option value="auto">自动识别</option><option value="commercial">商用版</option><option value="enhanced">增强版</option></select></label>
+<small id="editionHint"></small>
+</div>
+<div class="field" id="scenePane" hidden>
+<div class="row"><h2>选择测试场景</h2><small>每个场景已配好测试项和采样次数</small></div>
+<div id="scenes" class="choices"></div>
+</div>
 <div class="field" id="testChoice"><div class="row"><h2>测什么</h2><button class="link" id="moreKinds" aria-expanded="false">更多测试 ＋</button></div>
 <div class="types"><button data-kind="h2d" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 5h12v5H3zM3 14h12v5H3zM18 12h5m-3-3 3 3-3 3"/></svg></span><b>H2D 带宽</b><small>主机 → 设备</small></button><button data-kind="d2h" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5h12v5H10zM10 14h12v5H10zM7 12H1m3-3-3 3 3 3"/></svg></span><b>D2H 带宽</b><small>设备 → 主机</small></button><button data-kind="matrix" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7v7H2zM15 13h7v7h-7zM6 14v3h6m6-3-3 3 3 3M18 10V7h-6m3-3-3 3 3 3"/></svg></span><b>P2P 矩阵</b><small>卡间双向测量</small></button></div>
 <div id="otherKinds" class="choices" hidden><button data-kind="p2p">P2P 单卡对</button><button data-kind="hccl">HCCL 集合通信</button><button data-kind="flops">算力</button></div>
@@ -27,12 +35,24 @@
 <div id="bindingPanel" class="devicebar" hidden><label class="check"><input id="reuse" type="checkbox">跟随工作台选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div>
 <div class="field" id="cardChoice"><div class="row"><h2>用几张卡</h2><small id="freeCount">正在读取设备…</small></div>
 <div class="choices" id="quantities"><button>1 卡</button><button>2 卡</button><button>4 卡</button><button>8 卡</button><button>16 卡</button></div>
-<div class="devicebar row"><div><small>已选卡号　</small><b id="cardIds"></b></div><button class="link" id="manualToggle" aria-expanded="false">手动选卡 ›</button></div>
+<div class="devicebar row"><div><small>已选卡号　</small><b id="cardIds"></b></div><div class="line"><button class="link" id="smartToggle" aria-expanded="false" aria-controls="smart">智能选卡 ›</button><button class="link" id="manualToggle" aria-expanded="false" aria-controls="manual">手动选卡 ›</button></div></div>
+<div id="smart" class="inset" hidden>
+<div class="grid">
+<label>需要几张卡<input id="quantity" type="number" min="1" max="16" value="1"></label>
+<label>候选卡号<input id="pool" placeholder="例如 8,9,10,11，留空用全部授权卡"></label>
+<label>选卡策略<select id="strategy"><option value="first">按编号从小到大</option><option value="topology">优先同一拓扑组</option></select></label>
+<label>最多等待（秒）<input id="pickWait" type="number" min="0" max="86400" value="0"></label>
+</div>
+<div class="row">
+<small>填 0 只检查一次。同组优先使用推荐规格中的分组。匹配后需确认启动。</small>
+<button id="recommend">匹配空闲卡</button><button class="light" id="cancelPick" hidden>取消等待</button>
+</div>
+<small id="pickHint" role="status"></small>
+</div>
 <div class="inset" id="manual" hidden><small id="updated"></small><div class="row"><strong id="count">正在读取设备…</strong><span id="mode"></span><span id="scope"></span></div>
 <div id="cards"></div>
 <div class="picker">
 <div class="line"><button class="light" id="allIdle">全选空闲卡</button><button class="light" id="clearCards">清空</button></div>
-<div class="line"><label for="quantity">数量</label><input id="quantity" type="number" min="1" max="16" value="1"><button id="recommend">推荐空闲卡</button></div>
 <div class="line"><label for="groupSource">拓扑来源</label><select id="groupSource"></select><select id="pickGroup" aria-label="按拓扑组选卡"></select></div>
 </div>
 <label>物理卡号<input id="devices" placeholder="点击上方卡片或输入 8,9"></label>
@@ -62,7 +82,7 @@
 <button id="applySuite">应用到方案</button></div>
 <label>编辑配置 · 执行前请核对设备号<textarea id="yaml" spellcheck="false"></textarea></label>
 <div class="row"><label class="upload">导入 YAML<input id="upload" type="file" accept=".yaml,.yml" hidden></label><button id="download" class="light">保存 YAML</button></div></div>
-<button id="saveProject" class="light">保存为项目</button></div>
+<div class="row" id="saveActions" hidden><button id="editScene" class="link" hidden>展开到 YAML 编辑 ›</button><button id="saveProject" class="light">保存为项目</button></div></div>
 <aside class="panel plan">
 <div class="row"><h2>本次计划</h2><button class="link" id="showCommands" disabled>查看命令</button></div>
 <div id="planTitle" class="big"></div><p id="planDescription"></p>

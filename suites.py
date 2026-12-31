@@ -8,9 +8,11 @@ import batch
 import hardware
 
 KEYS = ('name type devices pair backend metric size precision target unit warmup repeat '
-        'ranks mode op dtype iters warmup_iters hosts nic cards timeout wait execution concurrency').split()
+        'ranks mode op dtype iters warmup_iters hosts nic cards timeout wait execution concurrency '
+        'edition count pool strategy').split()
 HEAD = ('任务 类型 设备组 卡对 方式 指标 数据量 精度 目标值 单位 预热 重复 '
-        '卡数 模式 算子 数据类型 迭代 迭代预热 主机 网卡 设备上限 超时 等待 执行模式 并发上限').split()
+        '卡数 模式 算子 数据类型 迭代 迭代预热 主机 网卡 设备上限 超时 等待 执行模式 并发上限 '
+        'DMI版本 选卡数量 选卡范围 选卡策略').split()
 RESULT = '实际设备 执行状态 最差组均值 达成率(%) 验收结论'.split()
 UNITS = ('ns','us','GB/s','TFLOPS','TOPS')
 
@@ -105,8 +107,10 @@ def read(raw,profile_only=False):
             ws.reset_dimensions()
             rows=ws.iter_rows(max_col=len(HEAD)+len(RESULT)+1)
             headers=[c.value for c in next(rows)]
-            legacy=headers[:len(HEAD)-2]==HEAD[:-2] and headers[len(HEAD)-2] in (None,RESULT[0])
-            if not legacy and headers[:len(HEAD)]!=HEAD:
+            # V2.4 and V3.0 templates predate dispatch and automatic selection columns.
+            width=next((n for n in (len(HEAD),len(HEAD)-4,len(HEAD)-6)
+                        if headers[:n]==HEAD[:n] and headers[n] in (None,RESULT[0])),None)
+            if width is None:
                 raise ValueError('表头不匹配，请使用导出的测试方案')
             tasks=[]
             name=None
@@ -116,7 +120,7 @@ def read(raw,profile_only=False):
                 if any(c.data_type in ('f','e') for c in row):
                     raise ValueError(f'第 {i} 行含公式或错误')
                 task={}
-                for key,c in zip(KEYS[:-2] if legacy else KEYS,row):
+                for key,c in zip(KEYS[:width],row):
                     v=c.value
                     if v is None:
                         continue
@@ -128,7 +132,7 @@ def read(raw,profile_only=False):
                             v=v[1:]
                     task[key]=v
                 if task:
-                    name=name or row[-3 if legacy else -1].value
+                    name=name or row[width+len(RESULT)].value
                     tasks.append(task)
             cfg=dict(name=name or 'Excel 验收',tests=tasks)
             if '硬件规格' in book.sheetnames or '性能规格' in book.sheetnames:

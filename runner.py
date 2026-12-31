@@ -1,5 +1,6 @@
 import hccl
 import environment
+import selection
 import dispatch
 import csv, fcntl, json, os, re, shlex, shutil, socket, subprocess, sys, time
 from datetime import datetime
@@ -46,6 +47,11 @@ def matrix(out,rows,topo,threshold):
 
 def build_jobs(a,plan):
     collective=a.kind=='hccl'
+    a.edition=environment.resolve(getattr(a,'edition','auto'))
+    if not collective and a.edition=='commercial':
+        if a.execution not in ('auto','serial'):
+            raise ValueError('商用版仅支持串行，不能使用 native 或 parallel')
+        a.execution='serial'
     if collective: jobs=hccl.plan(a)
     elif a.kind=='matrix':
         if not a.devices: raise ValueError('matrix 需要 --devices 8,9,10 或 auto')
@@ -120,23 +126,14 @@ def run(a,plan,parse,report):
             raise ValueError('拓扑文件须为卡对到分类名称的 JSON 对象')
         if a.profile:
             a.warmup,a.repeat={'quick':(0,1),'standard':(2,5),'stable':(5,30)}[a.profile]
-        if a.kind=='hccl' and (a.devices=='auto' or a.pair!='2,3'): raise ValueError('HCCL 不自动选卡，请指定物理卡号')
-        if a.pair=='auto' or a.devices=='auto':
-            if dry: raise ValueError('离线预览请明确指定卡号，auto 需要读取实时卡状态')
-            available=idle(snapshot())
-            free=[str(i) for i in range(a.cards) if str(i) in available]
-            if not free: raise ValueError('无确认空闲卡')
-            if a.pair=='auto':
-                if len(free)<2: raise ValueError('空闲卡不足两张')
-                a.pair=','.join(free[:2])
-            if a.devices=='auto': a.devices=','.join(free)
+        selection.bind(a,selection.Picker(preview=dry))
     if a.warmup<0 or a.wait<0: raise ValueError('预热和等待秒数不能为负')
     collective=a.kind=='hccl'
     jobs=build_jobs(a,plan)
     if previous and json.loads(json.dumps(jobs))!=json.loads((out/'plan.json').read_text())[1]:
         raise ValueError('计划变化，禁止混用不同版本')
     waves=dispatch.waves(a,jobs)
-    print(dispatch.describe(a,jobs))
+    print(a.edition if not collective else 'HCCL',dispatch.describe(a,jobs))
     total=len(jobs)*a.repeat
     failed={i for i,v in state.items() if v[0][11]=='FAIL'}
     pending=set(range(total))-state.keys()
@@ -159,7 +156,7 @@ def run(a,plan,parse,report):
     if dry: return
     checkpoint({d for i in todo for d in job(i)[6]})
     if not collective:
-        for name in sorted({environment.tool(*job(i)[:2]) for i in todo}):
+        for name in sorted({environment.tool(*job(i)[:2],a.edition) for i in todo}):
             reason=environment.issue(name)
             if reason: raise ValueError(reason)
     for tool in {job(i)[5][0] for i in todo}|{'npu-smi'}:

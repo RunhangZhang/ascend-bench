@@ -1,28 +1,31 @@
-# Ascend Bench V3.0.0
+# Ascend Bench V3.1.0
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**V3.0.0** 以工作台、任务与报告、设备与环境三个入口组织 Web 操作。原有 Shell 菜单、单项命令、YAML、34 个预置方案和 Excel 映射继续使用。升级后重启 Web 服务，沿用原来的 `--results` 目录即可查看历史记录。
+**V3.1.0** 增加商用版自动适配、7 个测试场景和统一智能选卡。升级后重启 Web 服务，沿用原有 `--results` 目录。**原先在 Shell 用 `--devices auto` 选择所有空闲卡的脚本需要调整**，现在普通任务默认 1 张，矩阵默认 2 张，需要多卡请写明 `--count` 或固定卡号。
 
-[快速启动](#开始使用) · [项目验收](#项目验收) · [Web 远程访问](#web-测试平台) · [YAML 批量测试](#yaml-批量验收) · [打包与分发](#打包与分发)
+[快速启动](#开始使用) · [一键场景](#一键场景) · [智能选卡](#智能选卡) · [项目验收](#项目验收) · [远程访问](#web-测试平台) · [批量测试](#yaml-批量验收) · [打包分发](#打包与分发)
 
-![V3 工作台，16 张模拟卡中可用 8 张，已选择 8 至 11 号卡](docs/workbench.png)
+![工作台场景测试，模拟双工具环境选中整机基础性能](docs/scenes-v31.png)
 
-### 测试工具与执行方式
+### 选择测试工具
 
-多卡默认使用 `auto`。只允许一条原生多卡命令时，在高级参数选择「仅原生」，或在 YAML 中设 `execution: native`。
+默认自动识别。Web 在「工作台 → 快速测试 / 场景测试 → 测试工具」切换，Shell 用 `--edition`，YAML 用 `settings.edition` 或单个任务的 `edition`。`auto`、`commercial`、`enhanced` 分别代表自动、商用版和增强版。`execution` 则控制调度方式。
 
-| 测试项 | 调用程序 | 多卡行为 |
+| 当前环境 | 自动策略 | 可执行的 DMI 测试 |
 |---|---|---|
-| P2P URMA 带宽、时延，包括矩阵 | `ascend-dmi` | 保留源卡和目的卡，矩阵可并发测试互不占用的卡对 |
-| P2P UBMEM 带宽、时延，包括矩阵 | `ascend-dmi-ub` | 同样按有向卡对执行 |
-| H2D / D2H 的 ACL 阶梯带宽、UBMEM 定长带宽、独立时延 | `ascend-dmi-ub` | 默认先尝试 `-d 8,9,10,11` 形式的设备列表 |
-| 算力 | `ascend-dmi-ub` | 每种精度独立调度 |
-| HCCL | `mpirun` 和对应的 `*_test` | 使用原有集合通信配置 |
+| 只有 `ascend-dmi` | 商用版 | H2D / D2H 阶梯带宽、P2P URMA 带宽与矩阵、算力。多张卡逐卡或逐卡对串行 |
+| 两个工具齐备 | 增强版 | P2P URMA 走 `ascend-dmi`，其他 DMI 用例走 `ascend-dmi-ub`，保留原生多卡优先和多进程回退 |
+| 只有 `ascend-dmi-ub` | 增强版 | 可使用增强版对应的用例。P2P URMA 需另备 `ascend-dmi` |
+| 均未安装 | 离线预览 | 默认展示增强版命令，可用 `--edition commercial` 预览商用版。执行需要补齐实际依赖 |
 
-**V3.0.0 验证范围**　163 项 Python 离线测试通过。浏览器使用真实 Web 服务、临时结果目录、模拟 npu-smi 和模拟 DMI，覆盖选卡、提交、P2P 矩阵、复用、基线、补测、Excel 下载及多任务 YAML 编辑。34 个预置模板均通过项目保存、覆盖检查和计划生成。本版未连接真实 NPU，文中 V3 截图为模拟数据。
+商用版关闭 UBMEM、独立时延、原生多卡和多进程并发。显式指定不支持的配置会报错。选两张卡执行一次 P2P 时，工具可以返回单向与双向结果，整个过程只有一个打流进程。P2P URMA 带宽沿用标准 `--bw -t p2p` 命令，请确认目标版本的默认通路。HCCL 使用 MPI 和对应的 `*_test`，独立于 DMI 策略。
 
-**升级提示**　原先只准备了 `ascend-dmi` 的环境，需补齐相匹配的 `ascend-dmi-ub` 才能执行上表中对应的用例。缺少程序会明确报错，自动回退只改变并发方式，始终使用同一程序。旧命令中的 `--developer` 可去掉，保留时会忽略。原有单项结果仍可查看和合并。若续测发现可执行文件或任务计划改变，请另建测试，避免将不同工具产生的数据写入同一任务。
+自动识别只检查可执行文件、路径和文件身份。具体精度、默认通路和多卡能力受硬件与工具版本影响。用 `doctor` 检查依赖，首次使用建议先预览并试跑健康检查。串行样本也按实际 DMI 工具区分，避免将标准版与增强版的不同二进制结果混作同一基线。
+
+![仅安装标准 DMI 时的场景菜单，模拟环境](docs/commercial-v31.png)
+
+**本版验证**　Python 3.9 和 3.12 离线回归，模拟 NPU 与 DMI 的浏览器测试，以及先前四卡实机日志回放。11 个历史用例的 226 条实测数据重新解析后与原记录一致。V3.1 未进行新一轮实机测试，页面截图均为模拟数据。
 
 <details>
 <summary>过往版本的验证记录</summary>
@@ -73,6 +76,81 @@ python3 -m pip install -r requirements.txt
 
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。可通过 [环境准备](#环境准备) 核对两套 DMI 工具的位置。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
+### 一键场景
+
+首次使用可以从健康检查开始。示例中的 8、9 等卡号都需要替换为本次获准使用的设备。固定卡号加 `--dry-run` 可在没有 NPU 的机器上预览。
+
+```bash
+./ascend-bench scenes
+./ascend-bench scene health --edition commercial --devices 8,9 --dry-run
+./ascend-bench scene health --devices 8,9
+```
+
+- **Web**　启动方式见下方「Web 快速测试」。登录后进入「工作台 → 场景测试」，选场景和卡号，核对「本次计划」后确认启动。可直接保存为项目，或点「展开到 YAML 编辑」调整每一项。
+- **Shell**　运行 `./ascend-bench` 选 **13 场景一键测试**。也可运行 `./ascend-bench scene 场景名 --devices 8,9`。需要 PyYAML，生成 Excel 还需 openpyxl。
+- **YAML**　用 `scenario` 代替 `tests`。下面的配置保存为 `basic.yaml`，执行 `./ascend-bench run basic.yaml --dry-run`。核对计划后去掉 `--dry-run` 执行。
+- **结果**　场景调用批量执行器。Web 在「任务与报告」查看，Shell 默认写入 `results/batch-时间戳/`，包含 `report.html`、`batch.xlsx` 和各子任务目录。没有验收线时显示「未设目标」，PASS 只表示运行及解析成功。
+
+```yaml
+scenario: basic
+settings:
+  edition: commercial
+  devices: [8, 9]
+  warmup: 1
+  repeat: 3
+```
+
+| 场景 | 选卡 | 默认预热 + 正式 | 具体测试 |
+|---|---|---|---|
+| `health` 快速健康检查 | 1 张起 | 0 + 1 | H2D、D2H 阶梯带宽与 FP16 算力 |
+| `basic` 整机基础性能 | 2 张起 | 1 + 3 | 健康检查各项和 32 MiB URMA 有向矩阵，仅测所选卡 |
+| `fabric` 卡间互联矩阵 | 2 张起 | 1 + 3 | 32 MiB URMA，N 张卡共 N × (N−1) 个有向卡对 |
+| `concurrency` 多卡并发对照 | 2 张起 | 1 + 3 | 增强版，同一组卡依次测 H2D 和 D2H 的串行、仅原生、多进程 |
+| `compute` 算力专项 | 1 张起 | 1 + 3 | FP16、BF16、FP32、FP8、INT8 |
+| `hccl` HCCL 专项 | 2 / 4 / 8 / 16 张 | 0 + 3 | 单机 AIV、CCU 的 FP32 AllReduce，4 KiB 和 8 KiB，内部预热 3 次、迭代 10 次 |
+| `acceptance` 项目交付验收 | 2 张起 | 1 + 3 | H2D / D2H、4 MiB URMA 矩阵、多精度算力，增强版增加独立时延 |
+
+每个场景共用一组固定设备。`--warmup` 和 `--repeat` 可覆盖默认采样次数。`scene acceptance --profile 规格名` 可加载已保存的硬件验收线，使用历史数据和 Excel 回填请保存为项目。并发对照会实际请求三种模式，若工具拒绝原生多卡，此项失败后批次停止。HCCL 需核对网卡和 MPI 配置，若需改参数，可先展开场景。
+
+```bash
+./ascend-bench suite basic.yaml --save expanded.yaml
+./ascend-bench run expanded.yaml --dry-run
+```
+
+### 智能选卡
+
+例如只在获准的 8–11 号卡中找 2 张，优先同一拓扑组，最多等待 5 分钟。场景、单项 Shell、批次 YAML 和 Web 使用同一组匹配规则。
+
+```bash
+./ascend-bench scene basic --devices auto --count 2 --pool 8,9,10,11 --strategy topology --wait 300
+./ascend-bench h2d --backend acl --metric bw --devices auto --count 2 --pool 8,9,10,11 --wait 300
+```
+
+```yaml
+scenario: basic
+settings:
+  edition: auto
+  devices: auto
+  count: 2
+  pool: [8, 9, 10, 11]
+  strategy: topology
+  wait: 300
+```
+
+| 参数 | 含义 |
+|---|---|
+| `devices: auto` | 普通任务默认 1 张，矩阵默认 2 张，场景默认使用所需最少卡数。单卡对测试用 `pair: auto`，固定选 2 张 |
+| `count` | 匹配数量。卡数不足不会缩减。`cards` 仍是卡号范围上限，默认 16，表示 0–15 |
+| `pool` | 限定自动选择的候选卡号，Web 还受服务的 `--allow-devices` 限制。Shell 在共享机上请显式指定授权范围 |
+| `strategy` | 默认 `first` 按编号升序。`topology` 读取方案硬件规格或本机推荐规格的 `groups`，优先同组，找不到完整同组时按编号选 |
+| `wait` | 默认 0 秒。Shell 和 YAML 在初次匹配时最多等待指定秒数，固定卡号后每次执行前仍按 `wait` 复查。预览不等待，自动选卡需读取实时状态 |
+
+在 Web 的「智能选卡」中填写数量、候选卡号、策略和等待秒数，点击「匹配空闲卡」。等待期间可取消，匹配成功后仍需核对计划并授权启动。Web 的 YAML 自动选卡在预览时立即匹配，需要等卡请使用智能选卡面板。预览固定卡号，启动时设备变忙会拒绝本次提交。直接指定卡号时请去掉 `count`、`pool` 和 `strategy`。HCCL 单项和历史验收仍需固定设备，场景会先展开再生成固定方案。
+
+**资源边界**　空闲匹配不占用资源，也不向租约中心申请资源。多人共用机器时，请先取得用卡权限。等待期间请保持 Web 页面打开。切换页面或更改参数会取消匹配。
+
+![智能选卡从候选池中优先匹配同一拓扑组的设备，模拟环境](docs/picker-v31.png)
+
 ### Web 快速测试
 
 在测试机上授权本次已分配的卡。下例仅授权 8–11 号卡。远程访问时按 [SSH 转发说明](#2-在本机浏览器访问) 连接。
@@ -102,7 +180,7 @@ python3 -m pip install -r requirements.txt
 
 **为什么四个缺口只补测一个任务？** 四卡 ACL 每卡 25 个档位，共 100 项。一个并发轮次的 64 KB 档少了一张卡的记录时，这组 4 个结果不能作为同一批完整数据使用。补测保留四卡组，并按工具要求运行整个自动阶梯。不会把不同轮次缺失的卡号相互拼接。固定卡组变忙时需要等待，快速测试则可主动重新匹配。
 
-**历史选择**　自动匹配检查主机、记录的 CANN 路径和版本、设备组、指标、档位、预热次数和 HCCL 通信配置。串行、原生多卡、多进程并发分别统计。其他验收项目的数据默认不参与。对于缺少必要环境记录的旧数据，请核对后在项目设置关闭自动匹配，明确选择批次或单项。已确认冲突的记录仍会排除。需要直接合并历史时也可用[手动验收](#性能验收报告)。
+**历史选择**　自动匹配检查实测工具、主机、记录的 CANN 路径和版本、设备组、指标、档位、预热次数和 HCCL 通信配置。串行、原生多卡、多进程并发分别统计。其他验收项目的数据默认不参与。对于缺少必要环境记录的旧数据，请核对后在项目设置关闭自动匹配，明确选择批次或单项。已确认冲突的记录仍会排除。需要直接合并历史时也可用[手动验收](#性能验收报告)。
 
 **存放位置**　项目保存在 `<results>/.ascend-projects/`。原始样本仍在各批次目录内，迁移请保留整个结果目录。项目可能包含模板原件的副本，请按项目数据管理，不要提交到源码仓库。
 
@@ -113,6 +191,8 @@ python3 -m pip install -r requirements.txt
 ![模拟四卡结果页，分卡均值、实测方式和历史基线](docs/run-result.png)
 
 ## 多卡并发
+
+本节的原生多卡和多进程示例适用于增强版，商用版自动使用串行。
 
 H2D、D2H 带宽和时延、算力测试默认以一条命令传入所选卡号。选中 8、9、10、11 四张卡时，H2D ACL 带宽的首条命令如下。
 
@@ -325,7 +405,7 @@ Web 和 Shell 使用同一套验收逻辑。支持按方案一键测试、多个
 | 操作 | 行为 |
 |---|---|
 | 全选空闲卡 / 清空 | 替换或清空当前选择，不会随后台刷新自动增加卡号 |
-| 推荐空闲卡 | 输入 1–16，按卡号升序选择指定数量。空闲卡不足时保留现有选择 |
+| 智能选卡 | 可限制卡号、指定数量，按编号或拓扑分组推荐。支持等待与取消 |
 | 按拓扑组选卡 | 在「拓扑来源」选择已导入的硬件规格，再选完整卡组。分组取自 groups，例如 `8,9;10,11`。含忙碌、缺失或未授权设备的组不可选 |
 | 手动选卡 | 点击卡片选中或取消。P2P 需要两张卡，先点源卡，再点目的卡。矩阵至少需要两张卡 |
 
@@ -364,7 +444,7 @@ Web 在「方案与 YAML」选择 H2D、D2H、P2P 或 HCCL。Shell 选 **8 测�
 | h2d、d2h | ubmem_bw | single、group |
 | p2p | urma_bw、urma_latency、ubmem_bw、ubmem_latency | pair、matrix |
 
-H2D、D2H 的 ACL 阶梯通过 `ascend-dmi-ub --bw` 自动生成，省略 `-s`。P2P URMA 带宽不传 --ms，URMA 时延传 --ms URMA。UBMEM 使用独立的 ascend-dmi-ub，带宽传 --ms UBMemory，时延不传 --ms。实际通信路径需结合设备和工具版本确认。
+H2D、D2H 的 ACL 阶梯通过当前 DMI 程序的 --bw 自动生成，省略 `-s`。P2P URMA 带宽不传 --ms，URMA 时延传 --ms URMA。UBMEM 使用独立的 ascend-dmi-ub，带宽传 --ms UBMemory，时延不传 --ms。实际通信路径需结合设备和工具版本确认。
 
 ### 一次导入硬件规格，按方案生成验收线
 
@@ -417,7 +497,7 @@ export BENCH_DMI_DIR=/usr/local/Ascend/toolbox/latest/Ascend-DMI/bin
 
 ### DMI 工具准备与检查
 
-根据测试范围准备对应的独立可执行文件。建议使用同一平台和 Toolbox 版本的两个匹配程序。安装包不附带厂商二进制，也不会改写系统目录。不要把标准 `ascend-dmi` 复制或软链接成 `ascend-dmi-ub`。
+商用环境只需标准 ascend-dmi。下方目录示例展示完整增强版配置。建议使用同一平台和 Toolbox 版本的两个匹配程序。安装包不附带厂商二进制，也不会改写系统目录。不要把标准 `ascend-dmi` 复制或软链接成 `ascend-dmi-ub`。
 
 ```text
 Ascend-DMI/bin/
@@ -426,7 +506,7 @@ Ascend-DMI/bin/
 ```
 
 ```bash
-# 只读检查依赖。P2P 诊断覆盖两种协议，H2D 诊断只要求对应工具
+# 只读检查依赖。增强版 P2P 诊断覆盖两种协议，H2D 诊断只要求对应工具
 ./ascend-bench doctor --target p2p
 ./ascend-bench doctor --target h2d
 
@@ -481,7 +561,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@server
 
 ### 3. 执行、监控和复核
 
-1. 在「工作台 → 快速测试」选择测试和设备，或在「方案与 YAML」导入、编辑和下载配置。网页需明确指定卡号，命令行 YAML 和 Shell 保留 `devices: auto`。
+1. 在「工作台 → 快速测试」选择测试和设备，或在「方案与 YAML」导入、编辑和下载配置。网页、命令行 YAML 和 Shell 都支持 `devices: auto`。
 2. 自动计划显示设备、指标和采样方式。「查看命令」展示每项前 50 种命令。提交时按原配置复算，票据一次有效，最长 5 分钟，最多同时保留 16 份。其他页面的只读预览不会覆盖当前确认。配置、设备状态变化后需重新核对。授权不会预约设备，启动前及每条命令前都会复查。
 3. 在「任务与报告」查看当前任务的进度及最后约 32 KiB 的控制台日志。进度按结束的正式命令计数。每个服务同时只运行一个网页任务。暂停、继续和停止只控制本服务发起的任务，暂停与停止在命令间生效，不强制中断正在执行的底层程序。关闭浏览器不会停止任务。停止后保留已完成的数据，不会自动补跑剩余项。
 4. 在「任务与报告 → 全部报告」按日期或路径筛选，打开综合报告和单项报告，下载 Excel、CSV。已有 Shell 测试放在同一结果根目录也可浏览。网页任务的目录为 `results/web-时间戳/`，含 suite.yaml、web.json、console.log 和各批次子目录。复制报告时保留完整目录。
@@ -634,10 +714,10 @@ tests:
 ./ascend-bench run single.yaml --output results
 ```
 
-- 顶层支持 name、settings 和 tests，tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
-- settings 可设 devices、cards、repeat、warmup、timeout、wait。任务内同名项覆盖全局参数。cards 是设备编号范围上限，默认 16。仅适用于 devices 的任务可以用命令行 --devices 覆盖所有选卡设置。批次含 p2p 或 hccl 时不能使用该覆盖选项。
+- 顶层支持 name、settings、profile 和 tests 或 scenario，tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
+- settings 可设 devices、cards、count、pool、strategy、edition、execution、concurrency、repeat、warmup、timeout、wait。任务内同名项覆盖全局参数。cards 是设备编号范围上限，默认 16。仅适用于 devices 的任务可以用命令行 --devices 覆盖所有选卡设置。批次含 p2p 或 hccl 时不能使用该覆盖选项。
 - h2d 和 d2h 支持 devices、backend、metric、size，flops 使用 devices、precision。p2p 需明确 pair，matrix 需至少两个设备，二者均支持 backend、metric、size。hccl 支持 ranks、devices、hosts、nic、mode、op、size、dtype、iters、warmup_iters。HCCL 大小用单档或范围，例如 "1KB:1GB"。各字段选项和单项命令一致。
-- 批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者在 2/4/8 卡时要求任务内指定 devices，16/32 卡使用完整节点。
+- 未指定 count 时，批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者在 2/4/8 卡时要求任务内指定 devices，16/32 卡使用完整节点。
 
 ### 综合报告与异常处理
 
@@ -715,8 +795,8 @@ RUN=results/实际批次
 | 检查范围 | 内容 |
 | --- | --- |
 | 全部目标 | 系统、Python、CANN 目录、可识别的 CANN/驱动/固件版本、npu-smi 健康和占用、libascendcl |
-| p2p | ascend-dmi（URMA）和 ascend-dmi-ub（UBMEM），分别显示检查结果 |
-| h2d、d2h、flops | ascend-dmi-ub |
+| p2p | 商用版检查 ascend-dmi（URMA），增强版额外检查 ascend-dmi-ub（UBMEM） |
+| h2d、d2h、flops | 商用版检查 ascend-dmi，增强版检查 ascend-dmi-ub |
 | hccl | mpirun、Hydra 提示、11 个算子程序、libhccl |
 | p2p、hccl | 额外检查 liburma |
 
@@ -795,6 +875,7 @@ bash package.sh
 npm install --no-save --package-lock=false playwright
 npx playwright install chromium
 BENCH_PYTHON=python3 node ci/web_smoke.cjs
+BENCH_PYTHON=python3 node ci/web31.cjs
 ```
 
 ## 打包与分发
@@ -804,17 +885,17 @@ BENCH_PYTHON=python3 node ci/web_smoke.cjs
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v3.0.0.zip*
+ls dist/Ascend-Bench-v3.1.0.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v3.0.0.zip.sha256
-unzip Ascend-Bench-v3.0.0.zip
+sha256sum -c Ascend-Bench-v3.1.0.zip.sha256
+unzip Ascend-Bench-v3.1.0.zip
 cd ascend-bench
 chmod +x ascend-bench
-./ascend-bench h2d --devices 0 --metric latency --size 4KB --dry-run
+./ascend-bench scene health --devices 0 --dry-run
 ```
 
 包内含源码、启动器、测试、打包脚本和依赖清单。Python 环境、驱动、CANN、Toolbox、MPI 及测试结果需单独准备。离线安装 YAML 和 Excel 依赖时，在与目标 Python 和平台一致的联网环境运行 `python3 -m pip download -r requirements.txt -d wheels`，复制 wheels 目录后运行 `python3 -m pip install --no-index --find-links wheels -r requirements.txt`。
@@ -869,7 +950,7 @@ chmod +x ascend-bench
 ./ascend-bench matrix --devices 8,9,10 --size 4KB --repeat 3 --wait 60
 ```
 
-- --pair auto 选择编号最小的两张健康空闲卡。--devices auto 选取当时全部健康空闲卡，UBMEM 带宽会将所选卡作为一个并发组。auto 需要读取设备，离线预览需明确编号。设备 ID 与菜单序号不同，确认前检查目标卡列表。
+- --pair auto 选择编号最小的两张健康空闲卡。--devices auto 默认选择 1 张健康空闲卡，矩阵默认 2 张。更多设备用 --count 指定，--pool 限制选卡范围。auto 需要读取设备，离线预览需明确编号。设备 ID 与菜单序号不同，确认前检查目标卡列表。
 - 每条命令和预热前重读 npu-smi。仅允许同时满足健康 OK、明确无进程且进程表无冲突的卡。已取消 --allow-busy。状态不明、卡忙或异常时默认立即暂停，--wait 指定每次最多等待秒数。--yes 只跳过确认。检测与启动之间仍有竞态，不能取代集群调度或资源预约，已经启动的命令不会因外部占用被强制终止。
 - --profile quick、standard、stable 分别为预热/正式 0/1、2/5、5/30，覆盖 --warmup 和 --repeat。预热在每种命令首次执行前进行，每次启动新进程，不能消除进程内冷启动。预热日志单独保留，预热失败计为任务失败。
 - 运行时显示任务目录。以下命令用实际路径替换 RUN。每条完成后原子写入 state/，可在中断后继续。resume 仅跑未完成项，retry 只重跑失败项。保留旧日志，最新状态参与报表。原机续测时重建并核对计划，不自动换卡。暂停退出码 2，命令失败 1。请勿并发运行多个任务争用同一批设备。

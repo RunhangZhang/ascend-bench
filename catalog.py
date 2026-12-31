@@ -7,7 +7,7 @@ HELP={
  'matrix':'测试所选 NPU 间所有有向卡对，N 张卡共 N×(N−1) 个方向。',
  'flops':'用所选精度测各卡算力，浮点为 TFLOPS，INT8 为 TOPS，越高越好。',
  'hccl':'测试集合通信。默认 AllReduce 将各卡数据归约并返回每张卡。时延 us 越低越好，算法带宽 GB/s 越高越好。'}
-METRICS={'acl:bw':'ACL 自动阶梯带宽，数据量由 ascend-dmi-ub 决定。GB/s 越高越好。',
+METRICS={'acl:bw':'ACL 自动阶梯带宽，数据量由当前 DMI 工具决定。GB/s 越高越好。',
          'bw':'测传输带宽，GB/s 越高越好。','latency':'测单次传输时延，ns 越低越好。'}
 DEFAULTS={'h2d':['acl:bw',''],'d2h':['acl:bw',''],'p2p':['urma:bw','4MB'],
           'matrix':['urma:bw','4MB'],'hccl':['aiv','4KB'],'flops':['fp16','']}
@@ -23,9 +23,10 @@ def describe(kind,backend,metric):
     return HELP[kind]+METRICS.get(backend+':'+metric,METRICS.get(metric,''))
 
 
-def quick(app):
+def quick(app,edition='auto'):
     import batch
-    import runner
+    import environment
+    import selection
     import tempfile
     from pathlib import Path
     import yaml
@@ -37,7 +38,7 @@ def quick(app):
         raise ValueError('编号无效')
     k=kinds[n-1]
     choice,size=DEFAULTS[k]
-    if k in ('h2d','d2h','p2p','matrix') and input('回车带宽，输入 l 测时延 > ').strip()=='l':
+    if k in ('h2d','d2h','p2p','matrix') and environment.resolve(edition)!='commercial' and input('回车带宽，输入 l 测时延 > ').strip()=='l':
         choice='default:latency' if k in ('h2d','d2h') else 'urma:latency'
         size='4KB'
     level=input('quick / standard / stable，回车 quick > ').strip() or 'quick'
@@ -47,11 +48,8 @@ def quick(app):
     need=COUNTS.get(k,1)
     ids=input('已获授权的卡号，回车从健康空闲卡中推荐 > ').strip()
     if not ids:
-        available=sorted(runner.idle(runner.snapshot()),key=int)
-        if len(available)<need:
-            raise ValueError('空闲卡不足')
-        ids=','.join(available[:need])
-    t=dict(type=k,warmup=warm,repeat=repeat)
+        ids=','.join(selection.Picker().pick({},need))
+    t=dict(type=k,warmup=warm,repeat=repeat,edition=edition)
     t['pair' if k=='p2p' else 'devices']=ids
     if k=='hccl':
         if len(ids.split(','))!=2:

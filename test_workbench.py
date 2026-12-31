@@ -52,7 +52,8 @@ class WorkbenchTests(unittest.TestCase):
         for asset in dom.assets:
             self.assertTrue((webapp.BASE/'web'/webapp.STATIC[asset][0]).is_file())
 
-    def test_automatic_plans_dont_mutate_other_tabs(self):
+    @patch('environment.issue',return_value='')
+    def test_automatic_plans_dont_mutate_other_tabs(self, _issue):
         first = self.app.prepare(YAML)
         second = self.app.prepare(YAML.replace('[8]','[9]'))
         for _ in range(3):

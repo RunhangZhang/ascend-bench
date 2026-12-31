@@ -17,10 +17,13 @@ import suites
 import hardware
 import catalog
 import dispatch
+import environment
+import selection
+import scenarios
 from version import VERSION
 
 TEMPLATES = Path(__file__).resolve().parent / 'templates'
-COMMON = {'execution','concurrency','repeat', 'warmup', 'timeout', 'wait', 'cards'}
+COMMON = {'execution','concurrency','repeat', 'warmup', 'timeout', 'wait', 'cards','edition'} | selection.OPTIONS
 FIELDS = {
     'h2d': {'backend', 'metric', 'devices', 'size'},
     'd2h': {'backend', 'metric', 'devices', 'size'},
@@ -88,13 +91,23 @@ def label(text):
 
 
 def option(key, value):
+    if key=='edition':
+        if value not in environment.EDITIONS:
+            raise ValueError('edition 需要 auto / commercial / enhanced')
+        return value
+    if key=='strategy':
+        if value not in ('first','topology'):
+            raise ValueError('strategy 需要 first / topology')
+        return value
+    if key=='pool':
+        return ','.join(sorted(selection.ids(value),key=int))
     if key=='execution':
         if value not in dispatch.MODES:
             raise ValueError('execution 需要 auto / serial / parallel / native')
         return value
     if key in COMMON or key in ('ranks','iters','warmup_iters'):
         lower = 0 if key in ('warmup','wait','warmup_iters') else 1
-        if type(value) is not int or not lower <= value <= (256 if key in ('cards','concurrency') else 100000):
+        if type(value) is not int or not lower <= value <= (256 if key in ('cards','concurrency','count') else 100000):
             raise ValueError('数值越界或不是整数 '+key)
         return value
     values = value if isinstance(value,list) else [value]
@@ -106,20 +119,70 @@ def option(key, value):
     return result
 
 
-def prepare(config, args, app):
-    check_fields(config, {'name','settings','tests','profile'})
+def normalize(config, args=None, *, allowed=None):
+    """Expand a scene or freeze automatic selections before preview, storage or execution."""
+    check_fields(config, {'name','settings','tests','profile','scenario'})
     if 'profile' in config:
         hardware.check(config['profile'])
+    settings=config.get('settings',{})
+    check_fields(settings, COMMON | {'devices'})
+    for key,value in settings.items():
+        option(key,value)
+    overrides={k:getattr(args,k) for k in (*selection.OPTIONS,'edition','wait','devices')
+               if getattr(args,k,None) is not None}
+    for key,value in overrides.items():
+        option(key,value)
+    picker=selection.Picker(allowed, getattr(args,'dry_run',True), config.get('profile'))
+    if 'scenario' in config:
+        check_fields(config, {'scenario','name','settings','profile'})
+        name=config['scenario']
+        spec=next((s for s in scenarios.catalog() if s['id']==name),None)
+        if not spec:
+            raise ValueError('未知测试场景，请运行 ascend-bench scenes')
+        opts={**settings,**overrides}
+        if spec['enhanced_only'] and environment.resolve(opts.get('edition','auto'))=='commercial':
+            raise ValueError('商用版仅支持串行，多卡并发对照需要增强版 ascend-dmi-ub')
+        if opts.get('devices','auto')=='auto':
+            opts['devices']=picker.pick(opts,spec['min_cards'])
+            for key in selection.OPTIONS:
+                opts.pop(key,None)
+        elif selection.OPTIONS.intersection(opts):
+            raise ValueError('固定卡号不能使用自动选卡参数')
+        return scenarios.expand(dict(config,settings=opts))
+    tasks=suites.flatten(config)
+    if not overrides and not any(t.get('devices')=='auto' or t.get('pair')=='auto'
+                                 or selection.OPTIONS.intersection(t) for t in tasks):
+        return config
+    for task in tasks:
+        kind=task['type']
+        if kind not in FIELDS:
+            raise ValueError('未知测试类型')
+        if kind in ('p2p','hccl') and 'devices' in overrides:
+            raise ValueError('--devices 不能覆盖 p2p 或 hccl，请编辑配置')
+        task.update(overrides)
+        field='pair' if kind=='p2p' else 'devices'
+        if task.get(field)=='auto':
+            if kind=='hccl':
+                raise ValueError('HCCL 请指定物理卡号')
+            opts={k:option(k,v) for k,v in task.items() if k in COMMON}
+            task[field]=picker.pick(opts,2 if kind in ('p2p','matrix') else 1,kind=='p2p')
+            for key in selection.OPTIONS:
+                task.pop(key,None)
+        elif selection.OPTIONS.intersection(task):
+            raise ValueError('count、pool 和 strategy 需要 devices: auto 或 pair: auto')
+    return {**{k:v for k,v in config.items() if k!='settings'},'tests':tasks}
+
+
+def prepare(config, args, app):
+    return plan_fixed(normalize(config,args),args.dry_run,app)
+
+
+def plan_fixed(config, dry_run, app):
+    """Generate commands only after all tasks have explicit, checked device IDs."""
     name = label(config.get('name','Ascend Bench'))
     settings = config.get('settings',{})
-    check_fields(settings, COMMON | {'devices'})
-    tests = config.get('tests')
-    if not isinstance(tests,list) or not 1 <= len(tests) <= 256:
-        raise ValueError('tests 需要 1–256 项')
-    for k,v in settings.items():
-        option(k,v)
+    tests = config['tests']
     planned = []
-    pool = None
     for index, item in enumerate(tests,1):
         try:
             kind = item.get('type') if isinstance(item,dict) else None
@@ -130,16 +193,12 @@ def prepare(config, args, app):
             title = label(item.get('name',kind))
             opts = {**settings, **item}
             if kind in ('hccl','p2p'):
-                if args.devices is not None:
-                    raise ValueError('--devices 不能覆盖 p2p 或 hccl，请编辑配置')
                 opts.pop('devices',None)
                 if kind=='hccl' and 'devices' in item:
                     if item['devices']=='auto':
                         raise ValueError('HCCL 请指定物理卡号')
                     opts['devices']=item['devices']
             else:
-                if args.devices is not None:
-                    opts['devices'] = args.devices
                 if 'devices' not in opts:
                     raise ValueError('请指定 devices')
             if kind=='p2p' and 'pair' not in opts:
@@ -148,18 +207,10 @@ def prepare(config, args, app):
             for k,v in opts.items():
                 if k not in ('name','type','unit','target'):
                     setattr(a,k,option(k,v))
-            if a.pair=='auto' or a.devices=='auto':
-                if pool is None:
-                    pool = runner.idle(runner.snapshot())
-                free = [str(i) for i in range(a.cards) if str(i) in pool]
-                count = 2 if kind in ('p2p','matrix') else 1
-                if len(free)<count:
-                    raise ValueError('空闲卡不足')
-                setattr(a,'pair' if kind=='p2p' else 'devices',','.join(free[:count]))
             if kind=='hccl':
                 if a.ranks==32 and not a.hosts:
                     raise ValueError('32 卡需要指定 hosts')
-                if not args.dry_run and any(h in ('192.0.2.1','192.0.2.2') for h in a.hosts.split(',')):
+                if not dry_run and any(h in ('192.0.2.1','192.0.2.2') for h in a.hosts.split(',')):
                     raise ValueError('请先替换 HCCL 示例地址')
             elif kind!='flops':
                 allowed = [(b,m) for t,b,m in app.TESTS if t==('p2p' if kind=='matrix' else kind)]
@@ -262,10 +313,11 @@ def summary(root, state):
 
 
 def execute(args, app):
-    cfg = hardware.attach(load_config(args.config),getattr(args,'profile',None))
+    source = dict(scenario=args.scenario,settings=args.options) if hasattr(args,'scenario') else load_config(args.config)
+    cfg = normalize(hardware.attach(source,getattr(args,'profile',None)),args)
     if cfg.get('profile'):
         print(hardware.summary(cfg['profile']))
-    name, tasks = prepare(cfg, args, app)
+    name, tasks = plan_fixed(cfg, args.dry_run, app)
     print(name, '任务数',len(tasks),'正式计划数',sum(t[2]['planned'] for t in tasks))
     for a,jobs,row in tasks:
         task=cfg['tests'][row['id']-1]
@@ -275,11 +327,18 @@ def execute(args, app):
         elif cfg.get('profile'):
             for line in hardware.preview(cfg['profile'],dispatch.scoped_jobs(a,jobs)):
                 print(line)
-        print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat,dispatch.describe(a,jobs))
+        print(row['id'],row['name'],a.kind,'设备',row['devices'],'预热',a.warmup,'重复',a.repeat,a.edition if a.kind!='hccl' else 'HCCL',dispatch.describe(a,jobs))
         for job in jobs if args.dry_run else jobs[:1]:
             print(dispatch.preview(a,job))
     if args.dry_run:
         return
+    # A mixed scene may depend on both DMI executables. Check the whole batch
+    # before claiming any devices, and check again in the single-task runner.
+    tools={environment.tool(a.kind,j[1],a.edition)
+           for a,jobs,_ in tasks if a.kind!='hccl' for j in jobs}
+    issues=[msg for tool in sorted(tools) if (msg:=environment.issue(tool))]
+    if issues:
+        raise ValueError(' / '.join(issues))
     if not args.yes and input('已获得上述全部资源的使用权？输入 y 串行启动 > ')!='y':
         raise SystemExit(2)
     root = args.output/datetime.now().strftime('batch-%Y%m%d-%H%M%S-%f')
@@ -329,13 +388,52 @@ def execute(args, app):
     print(root/'report.html')
 
 
+def scene_menu(app,opts):
+    edition=input('DMI 版本 auto / commercial / enhanced，回车自动 > ').strip() or opts.edition
+    choices=list_scenes(edition)
+    n=input('选择场景编号，回车返回 > ').strip()
+    if not n:
+        return
+    if not n.isdigit() or not 1<=int(n)<=len(choices):
+        raise ValueError('场景编号无效')
+    scene=choices[int(n)-1]
+    ids=input('已授权卡号，如 8,9，回车自动选择 > ').strip() or 'auto'
+    argv=['scene',scene['id'],'--edition',edition,'--devices',ids,'--output',str(opts.output)]
+    if ids=='auto':
+        selection_args=argparse.Namespace(kind='scene',count=opts.count or scene['min_cards'],
+                                         pool=opts.pool,strategy=opts.strategy,wait=opts.wait)
+        selection.prompt(selection_args)
+        for key in ('pool','count','wait','strategy'):
+            if getattr(selection_args,key):
+                argv.extend(['--'+key,str(getattr(selection_args,key))])
+    if opts.dry_run:
+        argv.append('--dry-run')
+    cli(argv,app)
+
+
+def list_scenes(edition):
+    active=environment.resolve(edition)
+    caps=environment.capabilities()
+    print('当前策略',active,'·', ' · '.join(name+(' 缺失或不可用' if spec['issue'] else ' 就绪')
+                                      for name,spec in caps['tools'].items()))
+    items=scenarios.catalog()
+    for i,spec in enumerate(items,1):
+        warning='（需增强版）' if spec['enhanced_only'] and active=='commercial' else ''
+        print(i,spec['id'],spec['name'],str(spec['min_cards'])+' 卡起',spec['description'],warning)
+    return items
+
+
 def cli(argv,app):
     if argv[0]=='templates':
         for path in sorted(TEMPLATES.glob('*.yaml')):
             print(path)
         return
     parser = argparse.ArgumentParser(prog='ascend-bench '+argv[0])
-    if argv[0] in ('suite','run'):
+    if argv[0]=='scenes':
+        parser.add_argument('--edition', choices=environment.EDITIONS,default='auto')
+        list_scenes(parser.parse_args(argv[1:]).edition)
+        return
+    if argv[0] in ('suite','run','scene'):
         parser.add_argument('--profile')
     if argv[0]=='suite':
         parser.add_argument('config',type=Path,nargs='?')
@@ -346,6 +444,9 @@ def cli(argv,app):
         if not a.config:
             return suites.menu(app)
         cfg=hardware.attach(load_config(a.config),a.profile)
+        if 'scenario' in cfg:
+            cfg=normalize(cfg,argparse.Namespace(devices=a.devices or None,dry_run=True))
+            a.devices=''
         check_fields(cfg,{'name','settings','tests','profile'})
         ids=list(map(int,a.select.split(','))) if a.select else list(range(1,len(cfg['tests'])+1))
         cfg=suites.select(cfg,ids,a.devices)
@@ -368,10 +469,21 @@ def cli(argv,app):
         runner.save(root/'batch.json',state)
         print(root/'report.html')
         return
-    parser.add_argument('config',type=Path)
+    selection.arguments(parser)
+    parser.add_argument('--wait',type=int,help='自动匹配和执行前等待空闲的秒数')
+    if argv[0]=='scene':
+        parser.add_argument('scenario',choices=[s['id'] for s in scenarios.catalog()])
+        parser.add_argument('--warmup',type=int)
+        parser.add_argument('--repeat',type=int)
+        parser.add_argument('--execution',choices=dispatch.MODES)
+    else:
+        parser.add_argument('config',type=Path)
     parser.add_argument('--devices')
     parser.add_argument('--output',type=Path,default=Path('results'))
     parser.add_argument('--yes',action='store_true')
     parser.add_argument('--accept-context',type=Path,help=argparse.SUPPRESS)
     parser.add_argument('--dry-run',action='store_true')
-    execute(parser.parse_args(argv[1:]),app)
+    args=parser.parse_args(argv[1:])
+    if argv[0]=='scene':
+        args.options={k:getattr(args,k) for k in ('warmup','repeat','execution') if getattr(args,k) is not None}
+    execute(args,app)

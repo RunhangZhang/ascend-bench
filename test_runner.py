@@ -35,7 +35,7 @@ class Recovery(unittest.TestCase):
         def fake(cmd,**kw):
             kw['stdout'].write('{"Latency":[{"latency":"120 ns"}]}')
             return NS(returncode=0)
-        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','matrix','--devices','auto','--size','4KB','--backend','urma','--metric','latency','--output',d,'--yes','--warmup','1']),patch('runner.snapshot',return_value=good),patch('shutil.which',return_value='fake'),patch.object(subprocess,'run',fake):
+        with tempfile.TemporaryDirectory() as d,patch('sys.argv',['bench','matrix','--devices','auto','--count','3','--size','4KB','--backend','urma','--metric','latency','--output',d,'--yes','--warmup','1']),patch('runner.snapshot',return_value=good),patch('shutil.which',return_value='fake'),patch.object(subprocess,'run',fake):
             bench.main()
             out=next(Path(d).iterdir())
             self.assertEqual(len(list(out.glob('*.log'))),12)

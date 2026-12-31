@@ -66,7 +66,7 @@ summary{cursor:pointer;font-weight:600;font-size:14px}
 .picker{display:flex;flex-wrap:wrap;align-items:center;gap:12px 22px}
 .picker .line{flex-wrap:wrap;gap:7px;min-width:0}
 .picker button,.picker select,.picker input{padding:8px 11px;margin:0;width:auto;max-width:100%}
-#quantity{width:66px}
+#smart input{width:100%}
 #groupSource,#pickGroup{max-width:min(255px,100%)}
 #picked{margin:12px 0 2px;color:var(--accent);font-weight:600;font-size:14px;overflow-wrap:anywhere}
 #picked.stale{color:#a04316}
@@ -180,6 +180,17 @@ h1{font-size:25px}h2{font-size:17px;color:var(--ink)}
 #machineCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:16px 0}
 #machineCards .tag{justify-content:center;min-height:32px}
 #bindingPanel{padding:14px}
+.edition{gap:8px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.edition label{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.edition select{padding:7px 10px;width:auto;max-width:100%;margin:0;font-size:13px}
+#scenes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#scenes button{padding:9px 5px}
+#scenes button:disabled{font-size:12px}
+#smart .row{margin-top:14px}
+#smart .grid{gap:12px}
+#pickHint:not(:empty){display:block;margin-top:12px;color:var(--accent);font-weight:600;overflow-wrap:anywhere}
+#saveActions #saveProject{flex:1}
+#saveActions #editScene:not([hidden])+#saveProject{flex:none}
 @media(max-width:1050px){
  .dash{grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:14px}
  .dash>.panel{padding:18px}.types .ic{display:none}.types button{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
@@ -199,6 +210,13 @@ h1{font-size:25px}h2{font-size:17px;color:var(--ink)}
  .recent>.row{padding:12px 15px}.sheet,#formPane{gap:16px}
 }
 @media(max-width:540px){
+ #workspace .tabs{width:100%;justify-content:space-between;gap:4px}
+ #workspace .tabs button{font-size:15px;white-space:nowrap}
+ #scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .edition{padding-bottom:10px}
+ #cardChoice .devicebar .line{gap:6px}
+ #cardChoice .devicebar{gap:4px}
+ #saveActions{gap:6px}
  .dash>.panel{padding:15px}.types{gap:6px}.types button{padding:12px 3px;align-items:center}.types button b{font-size:13px}.types button small{font-size:11px}
  .tabs button{font-size:16px}.choices{gap:6px}.choices button{min-width:42px;padding:6px 10px}
  #workspace{padding:14px 0 8px}#workspace .line{margin-left:auto}

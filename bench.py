@@ -1,5 +1,6 @@
 from version import VERSION
 import environment
+import selection
 import dispatch
 import argparse, csv, json, math, os, re, shlex, shutil, socket, statistics, subprocess, sys
 from pathlib import Path
@@ -50,7 +51,8 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告','场景一键测试'])]
+    commercial=environment.resolve(a.edition)=='commercial'
     i=0
     while i<len(stages):
         key,title,opts=stages[i]
@@ -68,6 +70,13 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v=='场景一键测试':
+                import batch
+                try:
+                    batch.scene_menu(sys.modules[__name__],a)
+                except (ValueError,OSError,ImportError) as ex:
+                    print('场景错误',ex)
+                continue
             if v=='性能验收报告':
                 import acceptance
                 acceptance.menu(sys.modules[__name__])
@@ -76,7 +85,7 @@ def menu(a):
                 import catalog,hardware
                 try:
                     if v=='推荐参数测试':
-                        catalog.quick(sys.modules[__name__])
+                        catalog.quick(sys.modules[__name__],a.edition)
                     elif v=='硬件与组网':
                         print(hardware.names())
                         profile=input('规格名称（回车只探测）> ').strip()
@@ -109,7 +118,7 @@ def menu(a):
                     print('未知诊断目标')
                     continue
                 try:
-                    diagnostics.cli(['doctor','--target',target])
+                    diagnostics.cli(['doctor','--target',target]+(['--edition',a.edition] if a.edition!='auto' else []))
                 except SystemExit as exc:
                     if exc.code!=1: raise
                 continue
@@ -120,9 +129,9 @@ def menu(a):
                 import hccl
                 return hccl.menu(a,choose)
             if v=='matrix':
-                backend=choose('矩阵方式',['urma','ubmem'])
+                backend='urma' if commercial else choose('矩阵方式',['urma','ubmem'])
                 if backend is None: continue
-                metric=choose('矩阵指标',['bw','latency'])
+                metric='bw' if commercial else choose('矩阵指标',['bw','latency'])
                 if metric is None: continue
                 a.kind,a.backend,a.metric='matrix',backend,metric
                 a.devices=input('矩阵设备 ID 如 8,9,10 或 auto > ').strip()
@@ -132,13 +141,15 @@ def menu(a):
                 stages += [('precision','精度',PREC),('devices','设备 ID',list(map(str,range(a.cards))))]
             elif v in KINDS:
                 choices=['urma'] if v=='p2p' else ['acl','default']
-                choices.append('ubmem')
-                stages += [('backend','方式（acl 测带宽，default 测时延）' if v!='p2p' else 'P2P 方式',choices)]
+                if commercial: choices=choices[:1]
+                else: choices.append('ubmem')
+                title='P2P 方式' if v=='p2p' else '方式（acl 测带宽）' if commercial else '方式（acl 测带宽，default 测时延）'
+                stages += [('backend',title,choices)]
         elif key=='backend':
             a.metric=a.size='all'; a.devices=None; a.pair='2,3'
             stages=stages[:2]
             if v!='all':
-                stages.append(('metric','指标',list(dict.fromkeys(m for k,b,m in TESTS if k==a.kind and b in v.split(',')))))
+                stages.append(('metric','指标',list(dict.fromkeys(m for k,b,m in TESTS if k==a.kind and b in v.split(',') and environment.supports(k,b,m,a.edition)))))
         elif key=='metric':
             a.size='all'; a.devices=None; a.pair='2,3'
             stages=stages[:3]
@@ -166,10 +177,17 @@ def topologies(a):
 
 def plan(a):
     jobs=[]
+    edition=environment.resolve(getattr(a,'edition','auto'))
+    if edition=='commercial' and getattr(a,'execution','auto') not in ('auto','serial'):
+        raise ValueError('商用版仅支持串行测试，请使用 auto 或 serial')
     def match(k,x): return x=='all' or k in x.split(',')
     for k,b,m in TESTS:
         if not (match(k,a.kind) and match(b,a.backend) and match(m,a.metric)): continue
-        exe=environment.command(k,b)
+        if not environment.supports(k,b,m,edition):
+            if (a.backend!='all' and b in ('ubmem','default')) or (m=='latency' and a.metric!='all'):
+                raise ValueError('商用版不支持 UBMEM 或独立时延，请使用 ACL 带宽、URMA 带宽或算力')
+            continue
+        exe=environment.command(k,b,edition)
         if k=='p2p': groups=[a.pair]
         elif m=='latency': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else list(dict.fromkeys(re.split('[,;]',a.devices)))
         elif k=='flops': groups=list(map(str,range(a.cards))) if a.devices in (None,'all') else a.devices.split(',')
@@ -179,7 +197,7 @@ def plan(a):
         else: groups=topologies(a) if a.devices in (None,'all') else a.devices.split(';')
         if b=='ubmem' and k in ('h2d','d2h') and m=='bw' and getattr(a,'execution','auto') in ('serial','parallel') and not getattr(a,'legacy',False):
             groups=list(dict.fromkeys(d for g in groups for d in g.split(',')))
-        if k in ('h2d','d2h','flops') and not getattr(a,'legacy_schedule',False):
+        if edition!='commercial' and k in ('h2d','d2h','flops') and not getattr(a,'legacy_schedule',False):
             mode=getattr(a,'execution','auto')
             if mode in ('auto','native'):
                 if a.devices not in (None,'all'):
@@ -280,8 +298,8 @@ def parse(job,text):
         if isinstance(payload,dict) and 'device_id' in payload and str(payload['device_id']).strip()!=str(g):
             raise ValueError('算力设备号不一致')
         found=list(fields(obj))
-        hit=[v for k2,v in found if k2==want] or [v for k2,v in found if 'tflops' in k2 or 'tops' in k2]
-        if not hit: raise ValueError('未找到算力字段 '+want)
+        hit=[v for k2,v in found if k2==want]
+        if len(hit)!=1: raise ValueError('未找到唯一算力字段 '+want)
         rows=[(g,z,'算力',hit[0],'TOPS' if 'tops' in want else 'TFLOPS')]
     elif m=='latency':
         obj=json.loads(text)
@@ -300,10 +318,16 @@ def parse(job,text):
         for item in json.loads(text)['bandwidths']:
             name=item['type'].split()[0].lower()
             if name not in ['unidirectional','bidirectional']: continue
-            val,u=item['results'][0]['bandwidth'].split()
+            for field,card in zip(('source_device_id','target_device_id'),g.split(',')):
+                if field in item and str(item[field])!=card:
+                    raise ValueError('P2P 返回卡对与计划不一致')
+            point,=item['results']
+            if 'size' in point and int(str(point['size']).split()[0])!=z:
+                raise ValueError('P2P 带宽返回大小不匹配')
+            val,u=point['bandwidth'].split()
             if u!='GB/s': raise ValueError(u)
             rows.append((g,z,'单向' if name=='unidirectional' else '双向',float(val),u))
-        if len(set(r[2] for r in rows))!=2: raise ValueError('缺少单向或双向带宽')
+        if len(rows)!=2 or len(set(r[2] for r in rows))!=2: raise ValueError('缺少或重复单向、双向带宽')
     else:
         dev=g if ',' not in g else None
         for line in text.splitlines():
@@ -363,6 +387,9 @@ def report(out,rows,method='mad',source=None):
 def parser_for_tests():
     p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 性能验收：accept --help | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
+    p.epilog+=' | 场景列表：scenes | 一键测试：scene health --devices 8 --dry-run'
+    selection.arguments(p)
+    p.set_defaults(edition='auto')
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
     for opt in ['backend','metric','size','precision']: p.add_argument('--'+opt,default='all')
     p.add_argument('--pair',default='2,3')
@@ -422,7 +449,7 @@ def main():
         return diagnostics.cli(sys.argv[1:])
     if sys.argv[1:2] in (['baseline'],['compare'],['report']):
         return insights.cli(sys.argv[1:])
-    if sys.argv[1:2] in (['run'],['suite'],['templates'],['batch-report']):
+    if sys.argv[1:2] in (['run'],['suite'],['templates'],['batch-report'],['scene'],['scenes']):
         import batch
         return batch.cli(sys.argv[1:],sys.modules[__name__])
     p=parser_for_tests()
@@ -437,9 +464,11 @@ def main():
         p.error('指定大小时请选择 --metric latency，ACL 带宽由工具自动生成档位')
     if not a.kind:
         print(f'Ascend Bench {VERSION}   bw 带宽 / latency 时延 / flops 算力')
-        print('[7] 环境诊断 · P2P URMA 使用 ascend-dmi，其他 DMI 测试使用 ascend-dmi-ub')
+        print('[7] 环境诊断 · [13] 场景一键测试 ·',environment.resolve(a.edition))
         menu(a)
-        if a.devices and (',' in a.devices or a.devices in ('auto','all')) and not (a.dry_run or a.yes) and a.kind!='hccl':
+        if (a.devices=='auto' or a.pair=='auto') and not (a.dry_run or a.yes):
+            selection.prompt(a)
+        if a.devices and (',' in a.devices or a.devices in ('auto','all')) and not (a.dry_run or a.yes) and a.kind!='hccl' and environment.resolve(a.edition)!='commercial':
             modes='auto 自动配对' if a.kind=='matrix' else 'auto 原生优先 / native 仅原生'
             a.execution=input(f'调度 {modes} / parallel 多进程 / serial 串行，回车保留 > ').strip() or a.execution
             if a.execution in ('auto','parallel'):

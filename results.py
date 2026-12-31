@@ -101,6 +101,8 @@ def _baseline(root, folder, task, data):
                 baseline = _read(batch, old)
                 if not baseline or insights.counts(baseline)[1:] not in ((0, 0), (0, '未知')):
                     continue
+                if baseline['tools'] != data['tools'] or '未记录' in data['tools'].values():
+                    continue
                 if any(baseline['meta'].get(k) != data['meta'].get(k)
                        for k in ('主机', 'CANN 路径', 'CANN 版本', '通信配置', 'npu-smi', '预热', '轮次')):
                     continue

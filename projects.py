@@ -142,17 +142,23 @@ def _compatible(path, spec, current, explicit):
     args, legacy = _metadata(path, current, explicit)
     record, = acceptance.collect([path], complete_groups=True)
     compatible = []
+    tool_mismatch = False
     for sample in record['samples']:
         key = tuple(sample[0])
         if key not in spec:
             continue
-        warmup, hosts, nic = spec[key]
+        warmup, hosts, nic, tool = spec[key]
+        if insights.tool_for(record['tools'], key) != tool:
+            tool_mismatch = True
+            continue
         if args.get('warmup', 0) != warmup:
             continue
         if key[0] == 'hccl' and (args.get('hosts') != hosts or args.get('nic') != nic):
             continue
         compatible.append(sample)
     if not compatible:
+        if tool_mismatch:
+            raise ValueError('测试工具不同或未记录，请核对商用版与增强版 DMI')
         raise ValueError('无相符的有效数据，请核对实测方式、设备组、档位和预热')
     record['samples'] = compatible
     return record, legacy

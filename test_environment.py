@@ -85,14 +85,18 @@ class EnvironmentTests(unittest.TestCase):
         api=webapp.Platform(self.root,{'0'})
         self.assertEqual(api.templates['ubmem'],text)
         self.assertEqual(batch.load_config(f),batch.load_config(f.parent/'developer'/f.name))
-        self.assertIn('ascend-dmi-ub',api.plan(text)['commands'])
+        cfg=batch.load_config(f)
+        cfg['settings']['edition']='enhanced'
+        preview=api.plan(batch.dump_config(cfg))
+        self.assertIn('ascend-dmi-ub',preview['commands'])
+        self.assertTrue(preview['toolIssues'])
         self.binary(self.ext)
         self.assertIn(str(self.ext),api.plan(text)['commands'])
         with contextlib.redirect_stdout(io.StringIO()):
             batch.cli(['run',str(f),'--dry-run'],bench)
 
     def test_missing_tool_stops_before_execution(self):
-        a=bench.parser_for_tests().parse_args('h2d --backend acl --devices 0 --yes'.split())
+        a=bench.parser_for_tests().parse_args('h2d --edition enhanced --backend acl --devices 0 --yes'.split())
         with patch('runner.snapshot',side_effect=AssertionError),self.assertRaisesRegex(ValueError,'ascend-dmi-ub'):
             runner.run(a,bench.plan,bench.parse,bench.report)
 
@@ -101,8 +105,9 @@ class EnvironmentTests(unittest.TestCase):
             app=webapp.Platform(self.root,{'0'})
             result=app.doctor({'target':target})
             checks={name:level for level,name,_ in result['checks']}
-            self.assertEqual(checks['ascend-dmi-ub'],'FAIL')
-            self.assertEqual(checks.get('ascend-dmi'),'PASS' if target=='p2p' else None)
+            self.assertNotIn('ascend-dmi-ub',checks)
+            self.assertEqual(checks['ascend-dmi'],'PASS')
+            self.assertEqual(result['capabilities']['UBMEM'],'商用版不支持')
             self.assertTrue((self.root/result['path']).is_file())
             self.assertTrue((self.root/result['path']).with_suffix('.json').is_file())
         with self.assertRaises(ValueError):

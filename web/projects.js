@@ -328,7 +328,7 @@ window.Projects = (() => {
   $('pjAuto').onchange();
   const choices=[];
   if(original)choices.push(['saved','项目已保存方案']);
-  if(yamlMode||draft.ids.length)choices.push(['work',yamlMode?'工作台当前 YAML':'工作台当前快速测试']);
+  if(yamlMode||draft.ids.length)choices.push(['work',yamlMode?'工作台当前 YAML':sceneMode?'工作台场景 · '+scene.name:'工作台当前快速测试']);
   if(!yamlMode&&$('yaml').value)choices.push(['yaml','工作台 YAML 编辑器']);
   for(const [key,text] of Object.entries(settings.templates))choices.push([key,text.match(/^name: *(.*)/m)?.[1]||key]);
   list('pjSuite',choices);

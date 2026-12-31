@@ -83,6 +83,7 @@ def libraries(cann, mpi, target, binaries=()):
 
 def doctor(a):
     import hccl
+    edition = environment.resolve(getattr(a, 'edition', 'auto')) if a.target != 'hccl' else None
     yield 'PASS', '系统', platform.system()+' '+platform.release()+' '+platform.machine()
     yield 'PASS', 'Python', platform.python_version()
     cann, mpi, root = discover()
@@ -104,9 +105,13 @@ def doctor(a):
         yield 'FAIL', 'npu-smi', str(e)
     binaries = []
     tools=[]
-    if a.target in ('all','p2p'):
+    if edition == 'commercial':
+        yield 'INFO', 'DMI 策略', '商用版 · H2D / D2H 带宽、P2P URMA 带宽、算力逐卡或逐卡对串行'
         tools.append(environment.STANDARD)
-    if a.target!='hccl':
+    elif edition == 'enhanced':
+        yield 'INFO', 'DMI 策略', '增强版 · P2P URMA 使用 ascend-dmi，其余 DMI 测试使用 ascend-dmi-ub'
+        if a.target in ('all','p2p'):
+            tools.append(environment.STANDARD)
         tools.append(environment.UB)
     for name in tools:
         issue=environment.issue(name)
@@ -193,6 +198,8 @@ def cli(argv):
     p.add_argument('--output', type=Path)
     if name == 'doctor':
         p.add_argument('--details',action='store_true')
+        p.add_argument('--edition', choices=environment.EDITIONS, default='auto',
+                       help='DMI 策略，默认自动识别商用版或增强版')
         p.add_argument('--target', choices=['all','p2p','h2d','d2h','flops','hccl'], default='all')
         p.add_argument('--mpi-home')
         p.add_argument('--hccl-dir')
@@ -265,7 +272,8 @@ def grouped(rows):
 def capabilities(groups):
     status={g['name']:g['status'] for g in groups}
     base=['NPU 设备','CANN 环境']
-    dmi=base+['ASCEND-DMI-UB']
+    commercial='ASCEND-DMI' in status and 'ASCEND-DMI-UB' not in status
+    dmi=base+['ASCEND-DMI' if commercial else 'ASCEND-DMI-UB']
     def ready(keys):
         if any(status.get(k)=='FAIL' for k in keys):
             return '存在失败项'
@@ -273,7 +281,7 @@ def capabilities(groups):
             return '未检查完整'
         return '需复核' if any(status[k]!='PASS' for k in keys) else '依赖通过'
     return {'H2D / D2H':ready(dmi),'P2P URMA':ready(base+['ASCEND-DMI','URMA 环境']),
-            'UBMEM':ready(dmi),'算力':ready(dmi),
+            'UBMEM':'商用版不支持' if commercial else ready(dmi),'算力':ready(dmi),
             '单机 HCCL':ready(base+['HCCL 打流工具','MPI 环境','UB 链路','URMA 环境']),
             '双机 HCCL':'需另查对端及 SSH'}
 

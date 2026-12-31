@@ -24,6 +24,10 @@ case "$1" in
       done
     fi ;;
   -l) echo '{"Latency":[{"latency":"125 ns"}]}' ;;
+  -f)
+    case "$5" in *,*) echo "Device list is not supported" >&2; exit 1 ;; esac
+    if [ "$3" = int8 ]; then field=tops_int8; else field=tflops_$3; fi
+    printf '{"computing_power":{"device_id":"%s","%s":401.25}}\n' "$5" "$field" ;;
   *) exit 1 ;;
 esac
 '''

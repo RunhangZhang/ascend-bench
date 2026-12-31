@@ -39,8 +39,9 @@ def collect(paths, *, complete_groups=False):
                 continue
             seen.add(f)
             task=f.parent/'task.json'
-            if task.is_symlink():
-                raise ValueError('任务信息不能是符号链接')
+            plan=f.parent/'plan.json'
+            if task.is_symlink() or plan.is_symlink():
+                raise ValueError('任务信息和执行计划不能是符号链接')
             meta=insights.read(task) if task.exists() else {}
             rows=insights.read(f)
             if not isinstance(rows,list):
@@ -58,6 +59,8 @@ def collect(paths, *, complete_groups=False):
             args=meta.get('args',{})
             records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
                                 execution=args.get('execution'),
+                                tools=insights.tool_keys(meta, rows, insights.read(plan)[1] if plan.is_file() else []),
+                                edition=args.get('edition'),
                                 attempts=[list(x) for x in sorted({(*r[2:6],'ladder' if r[3:5]==['acl','bw'] else str(r[7]))
                                                                     for r in rows if dispatch.members(r[5])})],
                                 waves=waves,
@@ -66,11 +69,19 @@ def collect(paths, *, complete_groups=False):
     return records
 
 
-def index(records):
+def _check_tool(tools, key, tool):
+    if tools.setdefault(key,tool) != tool:
+        raise ValueError(f'{key[0]} {key[1]} 同一指标的测试工具不同或未记录，请按 DMI 工具分别验收')
+
+
+def index(records, tools=None):
+    if tools is None:
+        tools={}
     data=defaultdict(list)
     sources=defaultdict(list)
     for i,rec in enumerate(records,1):
         for key,values in rec['samples']:
+            _check_tool(tools,tuple(key),insights.tool_for(rec.get('tools',{}),key))
             data[tuple(key)].extend(values)
             sources[tuple(key)].append(str(i))
     return data,sources
@@ -152,18 +163,26 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
         raise ValueError('覆盖需要先指定模板')
     if template and not name:
         galaxy.fill(base64.b64decode(template,validate=True),{})
-    data,_=index(records)
+    tools={}
+    data,_=index(records,tools)
     targets={}
     automatic=set()
     required=set()
     pending=[]
     if cfg:
+        if 'scenario' in cfg:
+            settings=cfg.get('settings',{})
+            if not isinstance(settings,dict) or settings.get('devices','auto')=='auto':
+                raise ValueError('验收场景需要固定设备编号')
+            cfg=batch.normalize(cfg)
         flat=suites.flatten(cfg)
         if any(t.get(k)=='auto' for t in flat for k in ('pair','devices')):
             raise ValueError('验收方案需要固定设备编号')
         args=argparse.Namespace(devices=None,dry_run=True)
         _,plans=batch.prepare(cfg,args,app)
         for item,(a,jobs,row) in zip(flat,plans):
+            if a.kind!='hccl':
+                item['edition']=a.edition
             before=len(pending)
             reusable=False
             scopes=dispatch.scopes(a,jobs)
@@ -190,10 +209,13 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
                         automatic.update(keys)
                 else:
                     required.update(keys)
+                tool='HCCL' if job[0]=='hccl' else Path(job[5][0]).name
+                for key in candidates:
+                    _check_tool(tools,key,tool)
                 if conditions is not None:
                     # Unlike an explicit CLI merge, project discovery must also
                     # match preheating and collective communication settings.
-                    expected=(a.warmup,a.hosts if a.kind=='hccl' else '',a.nic if a.kind=='hccl' else '')
+                    expected=(a.warmup,a.hosts if a.kind=='hccl' else '',a.nic if a.kind=='hccl' else '',tool)
                     for key in candidates:
                         if conditions.setdefault(key,expected)!=expected:
                             raise ValueError('同一指标的预热或通信参数不同，请拆成不同项目')
@@ -270,6 +292,7 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
         todo['profile']=cfg['profile']
     context=dict(action=action,records=records,automatic=[list(k) for k in sorted(automatic)],
                  forced=[list(k) for k in sorted(automatic & required)],targets=[[list(k),v] for k,v in targets.items()],
+                 target_tools=[tools[k] for k in targets],
                  config=cfg,rules=rules,library=name,template=template,overwrite=overwrite,pair=pair)
     note=f'历史来源 {len(records)} · 已有 {len(data)} 组 · 计划 {len(targets)} 组 · 缺样 {missing} 组'
     if name:
@@ -282,8 +305,9 @@ def write(context,out,new=None):
     from openpyxl.styles import Font,PatternFill
     fresh=collect([new]) if new else []
     records=context['records']+fresh
-    data,sources=index(records)
     targets={tuple(k):spec for k,spec in context['targets']}
+    tools=dict(zip(targets,context.get('target_tools',[])))
+    data,sources=index(records,tools)
     # An automatic plan is provisional until the first real command. Only
     # actual auto attempts can change it; forced native/parallel stay distinct.
     forced={tuple(k) for k in context.get('forced',[])}
@@ -295,6 +319,8 @@ def write(context,out,new=None):
         size='ladder' if key[1:3]==('acl','bw') else key[5]
         if (*alt[:4],size) in attempted:
             spec=targets[key]
+            if key in tools:
+                _check_tool(tools,alt,tools[key])
             if alt in targets and targets[alt]!=spec:
                 raise ValueError('回退后的验收线或轮次与多进程计划冲突，请拆分方案')
             targets[alt]=spec
@@ -304,9 +330,11 @@ def write(context,out,new=None):
     profile=cfg.get('profile')
     table=[HEADER+['样本数','原始均值','验收线','达成率(%)','结论','来源编号','目标来源','实测方式']]
     gaps=[HEADER+['要求轮次','成功样本','还缺']]
-    trace=[['来源编号','主机','目录','有效指标组','失败记录数']]
+    trace=[['来源编号','主机','目录','测试工具','DMI 策略','有效指标组','失败记录数']]
     for i,r in enumerate(records,1):
-        trace.append([i,r['host'],r['path'],len(r['samples']),r['failed']])
+        programs=r.get('tools',{})
+        policy={'commercial':'商用版','enhanced':'增强版'}.get(r.get('edition'),'未记录') if programs else '—'
+        trace.append([i,r['host'],r['path'],insights.tool_names(programs),policy,len(r['samples']),r['failed']])
     accepted={}
     for key in sorted(targets or data):
         repeat,limit,unit=targets.get(key,(1,None,None))
@@ -334,7 +362,10 @@ def write(context,out,new=None):
              if not targets or any((*row[1:5],d,str(row[5]),*row[6:8]) in targets for d in dispatch.members(row[4]))]
     if details:
         tables['并发统计']=[['来源编号',*dispatch.summary([])[0]],*details]
-    parallel=dispatch.retention(accepted)
+    # A commercial serial result must not serve as an enhanced concurrent reference.
+    parallel=dispatch.retention({})
+    for program in sorted(set(tools.values())):
+        parallel.extend(dispatch.retention({k:v for k,v in accepted.items() if tools[k]==program})[1:])
     if len(parallel)>1:
         tables['并发对照']=parallel
     out.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -418,7 +449,10 @@ def cli(argv,app):
     if args.devices:
         if not cfg:
             p.error('--devices 需要指定目标方案')
-        cfg=suites.select(cfg,list(range(1,len(cfg['tests'])+1)),args.devices)
+        if 'scenario' in cfg:
+            cfg.setdefault('settings',{})['devices']=args.devices
+        else:
+            cfg=suites.select(cfg,list(range(1,len(cfg['tests'])+1)),args.devices)
     if cfg and args.profile:
         hardware.attach(cfg,args.profile)
     template=base64.b64encode(args.galaxy.read_bytes()).decode() if args.galaxy else ''

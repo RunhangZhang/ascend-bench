@@ -1,6 +1,7 @@
 """Offline Ascend Bench reports. No device access."""
 from version import VERSION
 import dispatch
+import environment
 import argparse,csv,json,math,re,sys
 from pathlib import Path
 from statistics import mean
@@ -10,6 +11,45 @@ from datetime import datetime
 
 def read(p):
     return json.loads(p.read_text(encoding='utf-8-sig'))
+
+
+def tool_keys(task, rows, plan):
+    """Resolve archived commands, never consult the current host for old results."""
+    edition = task.get('args', {}).get('edition')
+    actual = {}
+    for job in plan:
+        if not isinstance(job, (list, tuple)) or len(job) < 6 or job[0] == 'hccl' or not job[5]:
+            continue
+        binary = Path(job[5][0]).name
+        if binary in (environment.STANDARD, environment.UB):
+            key = '/'.join(job[:2])
+            if actual.setdefault(key, binary) != binary:
+                raise ValueError('原始计划中同类测试使用了不同的 DMI 工具')
+    tools = {}
+    for kind, backend in {tuple(row[2:4]) for row in rows if row[2] != 'hccl'}:
+        key = kind+'/'+backend
+        if key in actual:
+            tools[key] = actual[key]
+        elif edition in ('commercial', 'enhanced'):
+            tools[key] = environment.tool(kind, backend, edition)
+        elif 'cann' in task or backend in ('urma', 'ubmem', 'default'):
+            # V3.0 saved CANN identity and used the enhanced routing policy.
+            tools[key] = environment.tool(kind, backend, 'enhanced')
+        else:
+            tools[key] = '未记录'
+    return tools
+
+
+def tool_for(tools, key):
+    if key[0] == 'hccl':
+        return 'HCCL'
+    legacy = environment.tool(*key[:2], 'enhanced') if key[1] in ('urma','ubmem','default') else '未记录'
+    return tools.get('/'.join(key[:2]), legacy)
+
+
+def tool_names(tools):
+    return '、'.join(sorted(set(tools.values()))) or 'HCCL'
+
 
 def windows(p):
     times={}
@@ -31,6 +71,7 @@ def load(path,rows=None):
         obj=read(p)
         if isinstance(obj,dict): return obj
         rows=obj
+        if p.name=='rows.json': p=p.parent
     if rows is None: rows=read(p/'rows.json')
     if not isinstance(rows,list): raise ValueError('需要 rows.json 数组')
     task=read(p/'task.json') if (p/'task.json').exists() else {}
@@ -45,7 +86,12 @@ def load(path,rows=None):
     times=windows(p)
     meta['执行策略']=args.get('execution','旧版串行 / 原生')
     meta['实测方式']='、'.join(sorted({dispatch.method(r[2],r[5]) for r in rows if r[11]=='PASS'})) or '无有效结果'
-    return dict(name=p.stem,meta=meta,rows=rows,times=times,total=len(plan)*args.get('repeat',1) or None)
+    tools=tool_keys(task,rows,plan)
+    if rows:
+        meta['测试工具']=tool_names(tools)
+        if tools:
+            meta['DMI 策略']={'commercial':'商用版','enhanced':'增强版'}.get(args.get('edition'),'未记录')
+    return dict(name=p.stem,meta=meta,tools=tools,rows=rows,times=times,total=len(plan)*args.get('repeat',1) or None)
 
 def aggregate(data):
     groups=defaultdict(list)
@@ -67,6 +113,9 @@ def counts(data):
 
 def compare(old,new,limit):
     a,ea=aggregate(old); b,eb=aggregate(new)
+    for key in a.keys() & b.keys():
+        if tool_for(old.get('tools',{}),key) != tool_for(new.get('tools',{}),key):
+            raise ValueError('同一指标的测试工具不同或未记录，请选择使用相同 DMI 工具的结果')
     for key in sorted(a.keys()|b.keys(),key=lambda k:(k[:5],int(k[5]) if k[5].isdigit() else 0,k[5:])):
         x,y=a.get(key,[]),b.get(key,[])
         v=mean(x) if x else None
@@ -143,7 +192,8 @@ def page(out,data,base=None,limit=5,method='mad'):
     html.append('<div class="cards">'+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in cards)+'</div>')
     html.append('<h2>运行条件</h2>')
     sets=[base,data] if comparison else [data]
-    html.append(table(['批次','主机','CANN 路径','npu-smi','执行策略','实测方式','预热','轮次','通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'未知') for k in ['主机','CANN 路径','npu-smi','执行策略','实测方式','预热','轮次']]+list(counts(s)) for s in sets]))
+    fields=['主机','CANN 路径','npu-smi','测试工具','DMI 策略','执行策略','实测方式','预热','轮次']
+    html.append(table(['批次',*fields,'通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'—') for k in fields]+list(counts(s)) for s in sets]))
     for batch in sets:
         if '通信配置' in batch['meta']:
             html.append('<p>'+esc(batch['name']+' · HCCL 节点 / 网卡 '+batch['meta']['通信配置'])+'</p>')

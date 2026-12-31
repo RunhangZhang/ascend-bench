@@ -304,7 +304,7 @@ const JobView=(()=>{
    if(current)box.append(button('与历史对比',()=>showComparison(current,base)));
    box.append(files(d.details,'打开单项报告 ↗'));
    const more=el('details');
-   more.append(el('summary','测试环境'),...['主机','CANN 路径','CANN 版本','npu-smi','通信配置'].filter(k=>meta[k]).map(k=>field(k,meta[k])));
+   more.append(el('summary','测试环境'),...['主机','测试工具','DMI 策略','CANN 路径','CANN 版本','npu-smi','通信配置'].filter(k=>meta[k]).map(k=>field(k,meta[k])));
    box.append(more);
   }
 
