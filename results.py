@@ -43,8 +43,21 @@ def _summary(folder, current):
     status = _json(folder/'exit.json', {}).get('state', status)
     if current.get('id') == folder.name:
         status = current['state']
-    return dict(id=folder.name, name=web['name'], devices=web['devices'], state=status,
-                time=(folder/'web.json').stat().st_mtime, tasks=web.get('tasks', 1),
+    sibling=None
+    name,devices,tasks=web['name'],web['devices'],web.get('tasks',1)
+    if web.get('mode')=='both' and not (current.get('id')==folder.name and current.get('active')):
+        part=web['parts']['os1']
+        name,devices,tasks='OS1 · '+part['name'],part['devices'],part['tasks']
+        if _regular(folder.with_name(folder.name+'-os2')/'web.json'):
+            sibling=folder.name+'-os2'
+            if record.get('status')=='PASS':
+                status='完成'
+    elif web.get('controller') and folder.name.endswith('-os2'):
+        sibling=folder.name[:-4]
+        if current.get('active') and current.get('id')==sibling:
+            status='运行中'
+    return dict(id=folder.name, name=name, devices=devices, state=status, sibling=sibling,
+                time=(folder/'web.json').stat().st_mtime, tasks=tasks,
                 actual=sorted({t['actual'] for t in record.get('tasks', []) if t.get('actual')}),
                 reusable=_regular(folder/'suite.yaml'))
 

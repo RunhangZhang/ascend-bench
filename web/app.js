@@ -36,15 +36,17 @@ function mark(el,on){
 function updateTabs(){
  const group=['doctor','hardware'].includes(screen)?'hardware':screen==='jobs'?'jobs':'home';
  for(const b of document.querySelectorAll('nav button'))mark(b,b.dataset.tab===group);
- $('workspace').hidden=!['home','projects'].includes(screen);
+ $('workspace').hidden=!['home','projects','dual'].includes(screen);
+ $('workspace').querySelector('.line').hidden=screen==='dual';
  $('envTabs').hidden=group!=='hardware';
  for(const b of document.querySelectorAll('.tabs button')){
   mark(b,screen==='home'?b.id===(yamlMode?'yamlTab':sceneMode?'sceneTab':'formTab'):b.dataset.tab===screen);
  }
 }
 async function tab(id){
- if(['projects','home','accept'].includes(screen))lastWorkspace=screen;
+ if(['projects','home','accept','dual'].includes(screen))lastWorkspace=screen;
  if(screen!==id){
+  if(screen==='dual')Dual.leave();
   cancelPick();
   previewSeq++;clearTimeout(autoTimer);
   $('confirm').checked=false;$('start').disabled=true;
@@ -54,6 +56,7 @@ async function tab(id){
  for(const section of document.querySelectorAll('main>section'))section.hidden=section.id!==id;
  updateTabs();
  window.scrollTo(0,0);
+ if(id==='dual')return Dual.open();
  if(id==='projects')return Projects.open();
  if(id==='accept')return loadAcceptance();
  if(id==='hardware')return Promise.all([devices(),refreshHardware()]);
@@ -64,6 +67,8 @@ async function tab(id){
  }
 }
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=run(()=>tab(b.dataset.tab));
+document.querySelector('nav [data-tab="home"]').onclick=run(()=>
+ tab(settings.dual&&(screen==='dual'||(screen==='jobs'&&lastWorkspace==='dual'))?'dual':'home'));
 $('backWork').onclick=run(()=>tab(lastWorkspace));
 let autoTimer, currentPlan, submitting=false;
 function invalidate(){
@@ -514,9 +519,9 @@ function reportDevices(d){
 }
 function checkReady(){
  const p=currentPlan?.plan,ids=p?.devices||selected();
- const busy=ids.filter(id=>!available.includes(id));
+ const busy=p?.distribution?[]:ids.filter(id=>!available.includes(id));
  const errors=p?[...p.issues,...(p.toolIssues||[])]:[];
- if(!settings.allowed.length)errors.unshift('只读预览。执行测试需启动服务时指定 --allow-devices。');
+ if(!p?.distribution&&!settings.allowed.length)errors.unshift('只读预览。执行测试需启动服务时指定 --allow-devices。');
  else if(busy.length)errors.push('设备 '+busy.join(', ')+' 占用、异常或未授权。');
  if(job.active)errors.push('当前已有任务运行，请在「任务与报告」查看进度。');
  if(!p&&!errors.length)return;
@@ -557,7 +562,7 @@ async function previewPlan(){
   if(seq!==previewSeq)return;
   $('consent').textContent='计划未就绪';
   if(yamlMode)$('planTitle').textContent='请检查方案';
-  $('issues').textContent=!settings.allowed.length?'只读预览。请在服务启动时指定 --allow-devices 或在 YAML 中查看命令。':e.message;
+  $('issues').textContent=!settings.dual&&!settings.allowed.length?'只读预览。请在服务启动时指定 --allow-devices 或在 YAML 中查看命令。':e.message;
   $('remedies').hidden=false;$('rematch').hidden=true;
  }
 }
@@ -648,6 +653,8 @@ async function init(){
  showTools();
  $('gate').hidden=true;$('shell').hidden=false;
  $('version').textContent='v'+settings.version;
+ $('dualTab').hidden=!settings.dual;
+ if(settings.dual)$('formTab').textContent='本机测试';
  $('scope').textContent=settings.allowed.length===16?'授权范围 · 0–15':settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
  refreshProfiles(settings.profiles,settings.preferred);fillTemplates('quick');
  list('op',['all_reduce','reduce_scatter','reduce_scatterv','reduce','all_gather','all_gatherv','alltoall','alltoallv','alltoallvc','broadcast','scatter']);
@@ -655,10 +662,11 @@ async function init(){
  if(!started){
   started=true;
   setInterval(()=>{if(!$('shell').hidden&&!document.hidden)poll().then(()=>{Projects.sync();if(currentPlan)checkReady();$('acceptOK').onchange();}).catch(e=>alertBox(e.message));},2000);
-  setInterval(()=>{if(screen!=='jobs'&&!$('shell').hidden&&!document.hidden)devices().catch(e=>alertBox(e.message));},7000);
+  setInterval(()=>{if(!['jobs','dual'].includes(screen)&&!$('shell').hidden&&!document.hidden)devices().catch(e=>alertBox(e.message));},7000);
  }
  await devices();defaults();
  await Promise.all([Projects.recent(),refreshHistory()]);
+ if(settings.dual&&!job.active)await tab('dual');
 }
 $('login').onsubmit=async e=>{
  e.preventDefault();

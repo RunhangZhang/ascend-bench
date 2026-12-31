@@ -1,0 +1,9 @@
+name: 双侧指定方向的 URMA 带宽
+# 每个 OS 的列表均按源卡、目的卡排列。请替换为获准使用的卡号。
+placement:
+  os: both
+  devices:
+    os1: [9, 8]
+    os2: [0, 1]
+tests:
+  - {type: p2p, backend: urma, metric: bw, size: 32MB}

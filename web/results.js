@@ -173,7 +173,7 @@ const JobView=(()=>{
   const complete=job.active && s.id===job.id && !s.active;
   if(started||(!job.id && s.active)){target=s.id;targetIndex=0;}
   job=s;
-  $('badge').textContent=s.active?s.state:settings.allowed.length?'本机服务':'只读预览';
+  $('badge').textContent=s.active?s.state:settings.dual?'双 OS 管理':settings.allowed.length?'本机服务':'只读预览';
   showLive(s);
   if($('confirm').onchange)$('confirm').onchange();
   if(complete || (started && !s.active)){
@@ -291,6 +291,7 @@ const JobView=(()=>{
   box.append(el('h2','本次执行'));
   const t=d.items[d.index];
   const meta=d.meta;
+  if(meta?.['执行 OS'])box.append(field('执行范围',meta['执行 OS']==='JOINT'?'OS1 + OS2 · 32P':meta['执行 OS']));
   box.append(field('卡号',t?.devices||d.devices.join(', ')));
   if(meta){
    const mode=meta['执行策略'];
@@ -311,7 +312,7 @@ const JobView=(()=>{
    if(current)box.append(button('与历史对比',()=>showComparison(current,base)));
    box.append(files(d.details,'打开单项报告 ↗'));
    const more=el('details');
-   more.append(el('summary','测试环境'),...['主机','测试工具','DMI 策略','CANN 路径','CANN 版本','npu-smi','通信配置'].filter(k=>meta[k]).map(k=>field(k,meta[k])));
+   more.append(el('summary','测试环境'),...['主机','执行 OS','测试工具','DMI 策略','CANN 路径','CANN 版本','npu-smi','通信配置'].filter(k=>meta[k]).map(k=>field(k,meta[k])));
    box.append(more);
   }
 
@@ -332,10 +333,10 @@ const JobView=(()=>{
    const [plan,snapshot]=await Promise.all([api('plan',{yaml}),api('devices')]);
    if(!dialog.open)return;
    const free=snapshot.cards.filter(c=>c.allowed&&c.idle).map(c=>c.id);
-   const blocked=plan.devices.filter(x=>!free.includes(x));
+   const blocked=plan.distribution?[]:plan.devices.filter(x=>!free.includes(x));
    const problems=[...plan.issues,...plan.toolIssues];
    if(job.active)problems.push('已有任务正在运行。');
-   if(snapshot.error)problems.push(snapshot.error);
+   if(!plan.distribution&&snapshot.error)problems.push(snapshot.error);
    if(blocked.length)problems.push('卡号 '+blocked.join(', ')+' 占用、异常或未授权。');
    status.textContent=note+(plan.commands.includes('自动阶梯')?' 本次 ACL 阶梯测试会重新采集全部档位。':'');
    const desc=el('div',null,'jr-retest-plan');
@@ -460,6 +461,7 @@ const JobView=(()=>{
    target='';activeReports={};detailSeq++;host.hidden=true;
    $('jobArchive').scrollIntoView({block:'nearest'});
   },'link'));
+  if(d.sibling)heading.append(button('查看另一侧结果',()=>open(d.sibling),'light'));
   if(d.reusable)heading.append(button('复用配置',()=>reuse(d.id),''));
   host.replaceChildren(heading,el('small',d.id+' · '+date(d.time)));
   if(d.summary)host.append(el('p',d.summary));

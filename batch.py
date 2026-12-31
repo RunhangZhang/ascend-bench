@@ -127,7 +127,7 @@ def option(key, value):
     return result
 
 
-def normalize(config, args=None, *, allowed=None):
+def normalize(config, args=None, *, allowed=None, picker=None):
     """Expand a scene or freeze automatic selections before preview, storage or execution."""
     check_fields(config, {'name','settings','tests','profile','scenario','health'})
     if 'health' in config:
@@ -143,7 +143,8 @@ def normalize(config, args=None, *, allowed=None):
                if getattr(args,k,None) is not None}
     for key,value in overrides.items():
         option(key,value)
-    picker=selection.Picker(allowed, getattr(args,'dry_run',True), config.get('profile'))
+    if picker is None:
+        picker=selection.Picker(allowed, getattr(args,'dry_run',True), config.get('profile'))
     if 'scenario' in config:
         check_fields(config, {'scenario','name','settings','profile','health'})
         name=config['scenario']
@@ -194,7 +195,7 @@ def prepare(config, args, app):
     return plan_fixed(normalize(config,args),args.dry_run,app)
 
 
-def plan_fixed(config, dry_run, app):
+def plan_fixed(config, dry_run, app, *, quiet=False):
     """Generate commands only after all tasks have explicit, checked device IDs."""
     name = label(config.get('name','Ascend Bench'))
     settings = config.get('settings',{})
@@ -221,6 +222,8 @@ def plan_fixed(config, dry_run, app):
             if kind=='p2p' and 'pair' not in opts:
                 raise ValueError('请指定 pair')
             a = app.parser_for_tests().parse_args([kind])
+            if quiet:
+                a.quiet=True
             for k,v in opts.items():
                 if k not in ('name','type','unit','target'):
                     setattr(a,k,option(k,v))
@@ -340,6 +343,9 @@ def execute(args, app):
         if any(getattr(args,k,None) is not None for k in (*selection.OPTIONS,'edition','devices','profile')):
             raise ValueError('异常复测保留原设备、测试工具和验收线，不能覆盖')
         source=checkup.from_yaml(source,args.config)
+    if getattr(args,'os',None) or getattr(args,'site',None) or (isinstance(source,dict) and 'placement' in source):
+        import dual_cli
+        return dual_cli.batch_run(source,args)
     cfg = normalize(hardware.attach(source,getattr(args,'profile',None)),args)
     if cfg.get('profile'):
         print(hardware.summary(cfg['profile']))
@@ -496,6 +502,8 @@ def cli(argv,app):
         print(root/'report.html')
         return
     selection.arguments(parser)
+    parser.add_argument('--os',choices=('auto','os1','os2','both','joint'),help='指定双 OS 任务范围')
+    parser.add_argument('--site',type=Path,help='注册站点配置文件')
     parser.add_argument('--wait',type=int,help='自动匹配和执行前等待空闲的秒数')
     if argv[0]=='scene':
         parser.add_argument('scenario',choices=[s['id'] for s in scenarios.catalog()])

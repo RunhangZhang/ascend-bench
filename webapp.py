@@ -34,7 +34,7 @@ from version import VERSION
 BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
-for module in ('projects', 'results'):
+for module in ('projects', 'results', 'dual'):
     for extension, mime in [('js','text/javascript'), ('css','text/css')]:
         asset = f'{module}.{extension}'
         STATIC['/'+asset] = (asset,mime)
@@ -70,10 +70,14 @@ def existing(root, name):
 
 
 class Platform:
-    def __init__(self,root,allowed,peer=None):
+    def __init__(self,root,allowed,peer=None,*,site=None,remote_allowed=None,ssh=None,directory=None):
         self.root = root.resolve()
         self.allowed = allowed
         self.peer = peer
+        self.registry=None
+        if site is not None:
+            import dual_web
+            self.registry=dual_web.Registry(site,allowed,remote_allowed,ssh,directory,peer)
         self.doctor_lock = threading.Lock()
         self.lock = threading.RLock()
         self.child = self.folder = None
@@ -143,6 +147,8 @@ class Platform:
             if 'selection' in data:
                 raise ValueError('复测使用原卡组，请关闭跟随选卡')
             cfg=checkup.from_yaml(cfg,None,platform=self)
+        if isinstance(cfg,dict) and 'placement' in cfg:
+            raise ValueError('请在双 OS 工作台或 YAML 中直接编辑分侧方案，不能覆盖 OS 和设备范围')
         if 'profile' in data and isinstance(cfg,dict):
             cfg.pop('profile',None)
             hardware.attach(cfg,data.get('profile'))
@@ -189,9 +195,14 @@ class Platform:
             cfg = batch.load_config(path)
         if isinstance(cfg,dict) and 'retest' in cfg:
             import checkup
-            frozen=checkup.from_yaml(cfg,None,platform=self)
-        else:
-            frozen=batch.normalize(cfg,allowed=self.allowed)
+            cfg=checkup.from_yaml(cfg,None,platform=self)
+            text=batch.dump_config(cfg)
+        import dual
+        if isinstance(cfg,dict) and ('placement' in cfg or self.registry and dual.joint_tasks(cfg)):
+            if not self.registry:
+                raise ValueError('双 OS 管理未开启，请指定 web --dual 或 --site')
+            return self.registry.plan(cfg)
+        frozen=batch.normalize(cfg,allowed=self.allowed)
         if frozen is not cfg:
             cfg=frozen
             text=batch.dump_config(cfg)
@@ -219,6 +230,7 @@ class Platform:
             commands.append(f"{row['name']} · 设备 {devices} · 预热 {a.warmup} · 重复 {a.repeat} · {policy} · {dispatch.describe(a,jobs)}")
             commands.append(catalog.describe(a.kind,jobs[0][1],jobs[0][2]))
             if a.kind=='hccl' and a.ranks==32:
+                commands.append('OS1 0–15 ＋ OS2 0–15 · 32 卡联合通信')
                 if not self.peer or a.hosts.split(',')[1]!=self.peer:
                     issues.append('双机任务需要服务启动时明确指定 --peer 对端 IP')
             for job in jobs:
@@ -280,6 +292,8 @@ class Platform:
 
     def prepare(self, text,context=None):
         plan = self.plan(text)
+        if context and plan.get('distribution'):
+            raise ValueError('分侧任务请在双 OS 工作台发起，在各侧结果中单独验收')
         with self.lock:
             key = secrets.token_urlsafe(18)
             # Tickets belong to a single frozen plan, not to the last tab to preview.
@@ -302,14 +316,14 @@ class Platform:
                 raise ValueError('预览已过期或配置已变化，请重新预览')
             if plan['issues']:
                 raise ValueError(' / '.join(plan['issues']))
-            if not set(plan['devices'])<=runner.idle(runner.snapshot()):
+            if not plan.get('distribution') and not set(plan['devices'])<=runner.idle(runner.snapshot()):
                 raise ValueError('目标卡占用、异常或状态不明，未启动')
             if plan['toolIssues']:
                 raise ValueError(' / '.join(plan['toolIssues']))
             folder = self.root/('web-'+stamp())
             folder.mkdir(mode=0o700,parents=True)
             cfg = folder/'suite.yaml'
-            cfg.write_text(text)
+            cfg.write_text(self.registry.reusable(plan) if plan.get('distribution') else text,encoding='utf-8')
             metadata = {k:context[k] for k in ('project','project_id') if context and k in context}
             runner.save(folder/'web.json',dict(plan,**metadata))
             env = dict(os.environ, ASCEND_BENCH_CONTROL=str(folder/'control'),
@@ -318,9 +332,10 @@ class Platform:
             if context:
                 runner.save(folder/'accept-input.json',context)
                 extra=['--accept-context',str(folder/'accept-input.json')]
+            command=(self.registry.command(folder,plan) if plan.get('distribution') else
+                     ['run',str(cfg),'--yes','--output',str(folder)]+extra)
             with (folder/'console.log').open('wb') as log:
-                self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),'run',str(cfg),
-                                               '--yes','--output',str(folder)]+extra,stdout=log,stderr=subprocess.STDOUT,
+                self.child = subprocess.Popen([sys.executable,'-u',str(BASE/'bench.py'),*command],stdout=log,stderr=subprocess.STDOUT,
                                               stdin=subprocess.DEVNULL,env=env,start_new_session=True)
             self.folder = folder
             return self.status()
@@ -356,9 +371,17 @@ class Platform:
                 f.seek(max(0,os.fstat(f.fileno()).st_size-32000))
                 log = f.read().decode(errors='replace')
             plan = insights.read(folder/'web.json')
-            done = sum(1 for _ in folder.glob('batch-*/*/*/state/*.json'))
+            def completed(directory):
+                count=sum(1 for _ in directory.glob('batch-*/*/*/state/*.json'))
+                progress=directory/'remote-progress.json'
+                if rc is None and progress.is_file():
+                    count=max(count,insights.read(progress)['completed'])
+                return count
+            done=completed(folder)
+            if plan.get('mode')=='both':
+                done+=completed(folder.with_name(folder.name+'-os2'))
             return dict(state=state,active=rc is None,id=folder.name,log=log,rc=rc,
-                        done=done,total=plan['total'],name=plan['name'],devices=plan['devices'])
+                        done=min(done,plan['total']),total=plan['total'],name=plan['name'],devices=plan['devices'])
 
     def history(self):
         results=[]
@@ -452,6 +475,10 @@ class Handler(BaseHTTPRequestHandler):
         if not cookie or not secrets.compare_digest(cookie.value.encode(),app.session.encode()):
             return self.respond({'error':'请使用服务启动时的访问码登录'},code=401)
         if post:
+            if url=='/api/site':
+                if not app.registry:
+                    raise ValueError('双 OS 管理未开启')
+                return self.respond(app.registry.handle(app,data))
             if url=='/api/report-templates':
                 import report_templates
                 if data.get('op')=='resolve':
@@ -504,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(app.control(data['action'],data.get('id')))
         elif url=='/api/info':
             caps=environment.capabilities()
-            return self.respond(dict(version=VERSION,capabilities=caps,scenarios=scenarios.catalog(),
+            return self.respond(dict(version=VERSION,dual=app.registry is not None,capabilities=caps,scenarios=scenarios.catalog(),
                                      profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
                                      descriptions=catalog.HELP,metrics=catalog.METRICS,levels=catalog.LEVELS,
                                      counts=catalog.COUNTS,operations=catalog.OPS,allowed=sorted(app.allowed,key=int),templates=app.templates,
@@ -557,15 +584,27 @@ def cli(argv):
     parser.add_argument('--results',type=Path,default=Path('results'))
     parser.add_argument('--allow-devices',default='',help='all 授权 0–15，或填写卡号列表如 8,9；默认只读')
     parser.add_argument('--peer',type=ipaddress.IPv4Address)
+    parser.add_argument('--dual',action='store_true',help='启用双 OS 工作台，默认关闭')
+    parser.add_argument('--site',type=Path,help='使用指定站点并启用双 OS 工作台')
+    parser.add_argument('--os2-ssh',help='首次网页注册时许可的 SSH 别名')
+    parser.add_argument('--os2-dir',help='OS2 安装目录，默认 /opt/ascend-bench')
+    parser.add_argument('--allow-os2-devices',default='',help='独立授权 OS2 的卡号或 all，默认只读')
     args=parser.parse_args(argv)
     if not 0<=args.port<=65535:
         parser.error('端口无效')
-    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None)
+    import dual
+    site=dual.path(args.site) if args.dual or args.site else None
+    if not site and (args.os2_ssh or args.os2_dir or args.allow_os2_devices):
+        parser.error('注册或授权 OS2 请加 --dual 或 --site')
+    platform=Platform(args.results,cardset(args.allow_devices),str(args.peer) if args.peer else None,
+                      site=site,remote_allowed=cardset(args.allow_os2_devices),ssh=args.os2_ssh,directory=args.os2_dir)
     with server(platform,args.port) as httpd:
         print(f'Ascend Bench {VERSION}  http://127.0.0.1:{httpd.server_port}/',flush=True)
         print('访问码',platform.token,flush=True)
         print('P2P URMA 使用 ascend-dmi，其他 DMI 测试使用 ascend-dmi-ub',flush=True)
         print('授权卡号',args.allow_devices or '只读预览',flush=True)
+        if site:
+            print('双 OS 管理',site,'OS2 授权上限',args.allow_os2_devices or '只读预览',flush=True)
         def terminate(*_):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM,terminate)

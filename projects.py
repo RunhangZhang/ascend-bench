@@ -112,6 +112,8 @@ def _metadata(path, current, explicit):
     if task.is_symlink():
         raise ValueError('任务文件是链接')
     meta = insights.read(task) if task.is_file() else {}
+    if (meta.get('location') or {}).get('os') in ('os2','joint'):
+        raise ValueError('双 OS 结果需在原侧验收，不自动并入本机项目')
     if meta.get('host') not in (None, '', '未知', socket.gethostname()):
         raise ValueError('来自其他主机')
     if not explicit and meta.get('host') != socket.gethostname():

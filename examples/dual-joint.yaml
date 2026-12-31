@@ -1,0 +1,10 @@
+name: 双 OS 整机 32P AllReduce
+# 地址和网卡取自已注册的站点。确认两侧各 16 张卡均获授权后再运行。
+placement: {os: joint}
+tests:
+  - type: hccl
+    ranks: 32
+    op: all_reduce
+    mode: [aiv, ccu]
+    dtype: fp32
+    size: 4KB

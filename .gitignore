@@ -13,3 +13,5 @@ baselines/
 *.zip
 
 .ascend-projects/
+site.yaml
+site.yml

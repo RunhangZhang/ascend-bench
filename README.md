@@ -1,14 +1,14 @@
-# Ascend Bench V3.2.0
+# Ascend Bench V3.3.0
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**V3.2.0** 测试结束后自动生成性能体检报告。可以定位异常、勾选复测，并在项目页分别查看数据覆盖率和验收达标率。升级后重启 Web 服务，沿用原有 `--results` 目录。保留原始结果目录即可给旧任务补做体检。
+**V3.3.0** 适配一台服务器、两套 OS、每侧 16 卡的环境。在 OS1 注册 OS2 后，可以从一个工作台查看两侧资源、对照环境、挑选卡组、远程执行并取回报告。Web、Shell 和 YAML 共用选卡和启动检查。**单 OS 用户沿用原来的命令**，升级后重启 Web 服务并保留 `--results` 目录即可。
 
 **从 V3.0 或更早版本升级**　原先在 Shell 用 `--devices auto` 选择所有空闲卡的脚本需要调整，现在普通任务默认 1 张，矩阵默认 2 张，需要多卡请写明 `--count` 或固定卡号。
 
-[快速启动](#开始使用) · [性能体检与异常复测](#性能体检与异常复测) · [一键场景](#一键场景) · [智能选卡](#智能选卡) · [项目验收](#项目验收) · [远程访问](#web-测试平台) · [批量测试](#yaml-批量验收) · [打包分发](#打包与分发)
+[快速启动](#开始使用) · [双 OS 管理](#双-os-管理) · [性能体检与异常复测](#性能体检与异常复测) · [一键场景](#一键场景) · [智能选卡](#智能选卡) · [项目验收](#项目验收) · [远程访问](#web-测试平台) · [批量测试](#yaml-批量验收) · [打包分发](#打包与分发)
 
-![工作台场景测试，模拟双工具环境选中整机基础性能](docs/scenes-v31.png)
+![双 OS 工作台模拟画面，OS1 选择 8–15，OS2 选择 0–7](docs/dual-v33.png)
 
 ### 选择测试工具
 
@@ -27,7 +27,7 @@
 
 ![仅安装标准 DMI 时的场景菜单，模拟环境](docs/commercial-v31.png)
 
-**本版验证**　Python 3.9 和 3.12 离线回归，模拟 NPU 与 DMI 的浏览器测试，以及先前四卡实机日志回放。11 个历史用例的 226 条实测数据重新解析后与原记录一致。V3.2 未进行新一轮实机测试，页面截图均为模拟数据。
+**本版验证**　Python 3.9 和 3.12 离线回归，浏览器模拟注册两侧、选卡、远端结果回传、失联和 32P 预检。另用先前四卡实机日志回放 11 个用例的 226 条数据。本次使用模拟 SSH、NPU、DMI 和 MPI，未连接实际服务器或启动实机打流。截图均为模拟数据。
 
 <details>
 <summary>过往版本的验证记录</summary>
@@ -55,6 +55,88 @@
 **历史验证范围**　V2.0.1 已用临时安装目录和模拟设备验证两种模式及浏览器诊断，未在真实 NPU 上复测。V2.0 在 Linux 测试机通过 HTTP 验证单卡 H2D 两批共 6 轮、暂停与继续、授权卡组限制、历史报告及基线对比，7 套 YAML 模板完成命令预览。浏览器交互使用模拟设备验证。V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
 
 </details>
+
+## 双 OS 管理
+
+**只管理本机时跳过本节。** 在双 OS 模式下，OS1 是运行控制台或 Shell 的系统，OS2 是通过 SSH 到达的另一套系统。每侧保留独立的物理卡号 0–15。例如 `os1:8` 和 `os2:8` 是两张不同的卡。没有 16–31 号的虚拟设备，也不会把两边各空 8 卡拼成单侧 16 卡。
+
+### 选哪种运行方式
+
+| 需求 | Web 测试范围 | Shell `--os` 或 YAML `placement.os` | 执行与报告 |
+|---|---|---|---|
+| 任意一侧找到 8 张卡 | 智能单侧 | `auto` | 为整套任务选择一个能执行的 OS，记录实际侧和卡号 |
+| 只测控制端或只测对端 | 仅 OS1 / 仅 OS2 | `os1` / `os2` | 只在指定侧执行，不自动改投另一侧 |
+| 对照两侧的 H2D、D2H 等性能 | 两侧分测 | `both` | 先 OS1 后 OS2，首侧失败即停止。两份独立报告，带宽不累加 |
+| 32 卡 HCCL 整机通信 | 32P 联合 | `joint` | 每侧 16 卡。每个测试组合只从 OS1 启动一次 MPI 作业，生成一份联合报告 |
+
+两侧分测支持每侧 8 卡，测量的是两个独立任务。跨 OS 的 8+8 联合 HCCL 和两侧同步起跑暂未提供。P2P 卡对、矩阵和 DMI 多卡并发均限定在各自 OS 内。
+
+### 准备和注册
+
+1. 在两套 OS 上[安装相同版本](#打包与分发)，各自执行 `chmod +x ascend-bench`、`python3 -m pip install -r requirements.txt` 和 `./ascend-bench --version`。确认各侧能用 `npu-smi info` 及所需的 DMI 或 HCCL 工具。
+2. 在 OS1 配置可非交互登录 OS2 的 SSH 别名，例如 `bench-os2`。提前核实并保存主机指纹。用户名、端口和密钥路径由 OpenSSH 配置管理，站点文件不接收密码、私钥或任意命令。OS2 只需安装工具，无需启动第二个 Web 服务。
+3. 在 OS1 按下例核对非交互环境，再选择 Shell 或 Web 注册。请把示例别名、目录、地址和卡号换成实际值。示例假定 OS2 的启动器是 `/opt/ascend-bench/ascend-bench`。
+
+```bash
+ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes bench-os2 /opt/ascend-bench/ascend-bench --version
+./ascend-bench site register --name bench-32p --ssh bench-os2 --directory /opt/ascend-bench \
+  --allow-os1 8,9,10,11,12,13,14,15 --allow-os2 0,1,2,3,4,5,6,7
+./ascend-bench site status
+./ascend-bench site doctor
+./ascend-bench site pick --os both --count 8
+```
+
+也可复制 [站点 YAML 示例](examples/site.example.yaml)，编辑并运行 `./ascend-bench site register --config ./site.yaml`。注册只写本机配置。默认保存到 `~/.config/ascend-bench/site.yaml`，权限为 `0600`，可用 `BENCH_SITE` 或 `--site 路径` 切换站点。用 `site show` 查看，重新注册时显式加 `--replace`，用 `site remove` 仅移除配置。未授权的侧默认只读。
+
+**32P 准备**　只有在获准使用两侧全部设备后，才将两侧授权都设为 `all`。同时填写 `os1_ip`、`os2_ip`、`nic`，或在注册命令中加 `--os1-ip 192.0.2.1 --os2-ip 192.0.2.2 --nic enp`。文档地址须替换。除别名连接外，需按 [HCCL 运行条件](#hccl-整机与双机测试) 配好到 OS2 实际 IPv4 的免交互 SSH 与指纹，确认 MPI 可启动远端进程。
+
+### 从 Web 启动
+
+在 OS1 执行。尚未通过 Shell 注册时，在页面填写站点名、两侧授权和可选的通信地址，点「保存并检查资源」。已注册时可省略 `--os2-ssh`、`--os2-dir`，已有配置与启动参数需要一致。
+
+```bash
+./ascend-bench web --dual --os2-ssh bench-os2 --os2-dir /opt/ascend-bench \
+  --allow-devices 8,9,10,11,12,13,14,15 --allow-os2-devices 0,1,2,3,4,5,6,7
+```
+
+- 通过 [本地浏览器](#2-在本机浏览器访问) 登录，进入「工作台 → 双 OS」。两排卡号分别显示空闲、已选、占用、未授权或未知。页面在前台时约每 15 秒刷新，可随时点「刷新两侧」。
+- 选择范围、项目和每侧卡数。点可用卡可切换为手动选择。P2P 按源卡、目的卡顺序点击。两侧分测可指定不同卡号。查看预览中的 OS、卡组、命令和重复次数，也可点「在 YAML 中编辑」修改方案。
+- 核对「环境一致性」，必要时点「详细检查」。勾选已取得设备使用权后启动。在「任务与报告」查看进度、日志和性能体检，分测报告可在两侧间切换。暂停、继续、停止在命令边界生效。
+- `--allow-devices all` 只设置 OS1 上限。OS2 单独使用 `--allow-os2-devices`。双 OS 任务取站点授权、服务启动授权与各侧可见设备的交集。Web 运行 32P 还需 `--peer 192.0.2.2` 明确授权实际对端。直接启动 `web` 保留原有单 OS 界面。
+
+### 从 Shell 和 YAML 启动
+
+交互菜单选 **15 双 OS 管理**。以下命令只预览。双 OS 预览需要读取目标侧的实际状态、授权和工具环境，不发起性能测试。核对后去掉 `--dry-run` 并按提示确认。单 OS 使用固定卡号的离线预览不受影响。
+
+```bash
+./ascend-bench scene health --os auto --count 8 --dry-run
+./ascend-bench h2d --os os2 --devices 0,1 --backend acl --metric bw --dry-run
+./ascend-bench run examples/dual-both.yaml --dry-run
+./ascend-bench run examples/dual-pairs.yaml --dry-run
+./ascend-bench run examples/dual-joint.yaml --dry-run
+```
+
+测试 YAML 只声明执行范围和测试项。下面是 [智能单侧健康检查](examples/dual-auto.yaml) 的简写。也可在原有本地方案的顶层加入 `placement` 或执行时加 `--os`，二者选其一。没有指定执行范围的普通方案继续在本地运行。
+
+```yaml
+placement: {os: auto}
+scenario: health
+settings: {devices: auto, count: 8, warmup: 0, repeat: 1}
+```
+
+| 示例 | 使用方法 |
+|---|---|
+| [两侧各测 8 卡](examples/dual-both.yaml) | `count` 按每侧计算。两边分别使用可用的 DMI 策略 |
+| [两侧手动选卡](examples/dual-pairs.yaml) | `placement.devices` 中分别列出 OS1 和 OS2 的卡号，避免再写任务级固定卡号、`count` 或 `pool` |
+| [32P AllReduce](examples/dual-joint.yaml) | 从注册站点读取地址和网卡，AIV、CCU 各一次 4 KiB，不能夹带本地测试 |
+
+### 选卡、环境差异和断线处理
+
+- **选卡**　`site pick` 只看资源，不要求安装 DMI。预览具体测试时还会核对依赖。排除未授权、占用、健康异常和状态不明的卡。自动选 8 卡要求完整的 0–7 或 8–15，16 卡要求一侧全空。小任务默认优先利用不足 8 张的空闲半组，保留完整半组。显式 `strategy: first` 则按编号选。多侧符合时依次优先考虑物理空闲卡更少、可选卡更少的一侧，最后优先 OS1。手动指定的卡号保持原样。Shell 加 `--wait 300` 可在确认前等待空闲，预览不会等待。
+- **复查**　空闲快照不申请租约或预留设备。共享环境中须先取得相应卡组的使用权。启动时重新核对 OS 身份、卡组和计划，确认后发生变化不会自动换卡。每条命令运行前再查占用。OS2 断连时仍可指定 OS1。智能单侧可选择能完成整套任务的一侧。
+- **对照**　`site status --json` 输出两侧卡表和基础环境，`site doctor --json` 增加工具摘要、Python、HCCL 算子和 UB 端口观察。缺失和未确认项分别标注。单侧任务按目标环境判定，两侧分测允许有差异并分别归档。32P 要求两侧 CANN 版本与路径、MPI 和 HCCL Test 目录、MPI 及所选算子文件摘要一致，并检查地址、网卡和完整卡组。诊断通过仍需实测链路和性能。
+- **报告**　Shell 结果保存到 `results/dual-时间戳/{os1,os2,joint}/batch-*/` 中对应的目录。Web 的两侧分测分别生成主任务目录与同名 `-os2` 目录。自动基线匹配和验收合并区分执行侧。异常复测沿用原站点和卡号，切勿将远端结果当成本机任务直接续测。
+- **取回**　远端通过固定的 SSH 入口接收测试配置。OS2 原始批次默认保存在 `~/.local/state/ascend-bench/runs/<任务编号>/`，可在 OS2 设置 `BENCH_NODE_RESULTS`。结束后校验文件摘要并回传，单批上限 512 MiB。断线时先查控制端日志或 `placement.json` 中的 32 位任务编号，用 `./ascend-bench site fetch 任务编号 --output ./recovered` 取回已结束的结果。该操作不会重新打流。未确认完成时先检查原任务，避免重复提交。
 
 ## 性能体检与异常复测
 
@@ -143,6 +225,8 @@ python3 -m pip install -r requirements.txt
 启动器自动加载 /usr/local/Ascend 下 cann/set_env.sh 和 toolbox/set_env.sh（存在时）。路径不同可设置 CANN_ENV、TOOLBOX_ENV、BENCH_PYTHON。可通过 [环境准备](#环境准备) 核对两套 DMI 工具的位置。无 openpyxl 仍能输出 CSV、JSON，后续可在另一台有依赖的机器补导 Excel。
 
 ### 一键场景
+
+![工作台场景测试，模拟双工具环境选中整机基础性能](docs/scenes-v31.png)
 
 首次使用可以从健康检查开始。示例中的 8、9 等卡号都需要替换为本次获准使用的设备。固定卡号加 `--dry-run` 可在没有 NPU 的机器上预览。
 
@@ -618,6 +702,9 @@ Web、Shell 菜单和 YAML 使用同一套测试计划、选卡检查和统计�
 | --- | --- |
 | --port | 默认 8080，设为 0 时由系统选择可用端口，以启动输出为准 |
 | --allow-devices | all 表示允许物理卡 0–15，或传入明确列表如 8,9。默认只读 |
+| --dual / --site | 开启[双 OS 管理](#双-os-管理)，后者同时指定站点文件 |
+| --os2-ssh / --os2-dir | 首次通过 Web 注册时由操作者指定的 SSH 目标和 OS2 安装目录 |
+| --allow-os2-devices | 独立设置 OS2 可用卡号或 all，默认只读 |
 | --results | 历史报告和新任务的根目录，默认当前工作目录下的 results |
 | --peer | 双机 HCCL 的唯一许可对端 IPv4，默认不允许启动双机任务。还需授权全部 16 张卡并满足下文双机条件 |
 
@@ -642,7 +729,7 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@server
 
 ## HCCL 小卡组与模式对比
 
-单机可选择 2、4、8 或 16 卡，双机为 32 卡。2、4、8 卡要求明确列出本机物理卡号，数量与 ranks 一致，在 0–15 中升序选择，不可重复。16 卡和 32 卡沿用整机模式，省略 devices。HCCL 不使用自动选卡。
+单机可选择 2、4、8 或 16 卡，双机为 32 卡。原有单机 HCCL 命令的 2、4、8 卡需要明确列出本机物理卡号，数量与 ranks 一致，在 0–15 中升序选择，不可重复。注册双 OS 后，单侧小卡组还可用 `devices: auto` 按 ranks 匹配。16 卡和 32 卡沿用整机模式，省略 devices。
 
 ### 双卡快速验证
 
@@ -949,6 +1036,7 @@ npx playwright install chromium
 BENCH_PYTHON=python3 node ci/web_smoke.cjs
 BENCH_PYTHON=python3 node ci/web31.cjs
 BENCH_PYTHON=python3 node ci/web32.cjs
+BENCH_PYTHON=python3 node ci/web33.cjs
 ```
 
 ## 打包与分发
@@ -958,14 +1046,14 @@ BENCH_PYTHON=python3 node ci/web32.cjs
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v3.2.0.zip*
+ls dist/Ascend-Bench-v3.3.0.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v3.2.0.zip.sha256
-unzip Ascend-Bench-v3.2.0.zip
+sha256sum -c Ascend-Bench-v3.3.0.zip.sha256
+unzip Ascend-Bench-v3.3.0.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench scene health --devices 0 --dry-run

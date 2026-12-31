@@ -82,8 +82,8 @@ def checkpoint(ids):
         action=path.read_text()
         if action=='pause':
             if not marker.exists():
-                print('已暂停，等待继续',flush=True)
                 marker.touch()
+                print('已暂停，等待继续',flush=True)
             time.sleep(.25)
             continue
         marker.unlink(missing_ok=True)
@@ -115,6 +115,8 @@ def run(a,plan,parse,report):
         if not a.directory: raise ValueError('需要指定结果目录')
         out=Path(a.directory)
         saved=json.loads((out/'task.json').read_text())
+        if mode!='status' and saved.get('location'):
+            raise ValueError('双 OS 批次请在控制端按原范围复测，不能将同号卡切换到本机')
         if mode!='status' and saved['host']!=socket.gethostname(): raise ValueError('请在原主机续测')
         vars(a).update(saved['args'])
         a.legacy_schedule='scheduler' not in saved
@@ -182,8 +184,10 @@ def run(a,plan,parse,report):
     if not previous:
         out.mkdir(parents=True,mode=0o700)
         (out/'state').mkdir()
-        save(out/'task.json',dict(host=socket.gethostname(),args=vars(a),scheduler=2,
-                                  cann=environment.cann_identity()))
+        task=dict(host=socket.gethostname(),args=vars(a),scheduler=2,cann=environment.cann_identity())
+        if os.getenv('ASCEND_BENCH_LOCATION'):
+            task['location']=json.loads(os.environ['ASCEND_BENCH_LOCATION'])
+        save(out/'task.json',task)
         save(out/'plan.json',[vars(a),jobs])
         (out/'environment.txt').write_text(socket.gethostname()+'\n'+check+'\n'+str(os.getenv('ASCEND_HOME_PATH')))
     print('结果目录',out,flush=True)

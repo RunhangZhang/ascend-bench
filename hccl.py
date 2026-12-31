@@ -124,7 +124,8 @@ def plan(a):
                 if op in ('reduce','broadcast','scatter'):
                     cmd+=['-r','0']
                 jobs.append(('hccl',mode,op,group,a.size,cmd,ids))
-    print('HCCL 节点',a.hosts,'每机物理卡',','.join(ids),'网卡',a.nic,'每项',len(steps),'档')
+    if not getattr(a,'quiet',False):
+        print('HCCL 节点',a.hosts,'每机物理卡',','.join(ids),'网卡',a.nic,'每项',len(steps),'档')
     return jobs
 
 def parse(job,text):

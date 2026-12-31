@@ -1,0 +1,11 @@
+# 在 OS1 上复制并编辑。使用本机 SSH 配置中的别名，勿在此填写密码、私钥或命令。
+name: 双 OS 测试机
+ssh: bench-os2
+directory: /opt/ascend-bench
+# 默认只读。按已获得的用卡权限填写列表，整侧授权可写 all。
+allow_os1: []
+allow_os2: []
+# 仅做单侧或两侧分测可省略两个 IP。32P 使用真实地址替换以下示例。
+# os1_ip: 192.0.2.1
+# os2_ip: 192.0.2.2
+nic: enp

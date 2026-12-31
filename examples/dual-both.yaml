@@ -1,0 +1,6 @@
+name: 双侧各 8 卡拷贝带宽
+placement: {os: both}
+settings: {devices: auto, count: 8, repeat: 1}
+tests:
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}

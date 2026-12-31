@@ -58,6 +58,7 @@ def collect(paths, *, complete_groups=False):
                     values,_=insights.aggregate(dict(rows=good))
             args=meta.get('args',{})
             records.append(dict(path=str(f.parent),host=meta.get('host','未知'),peer=args.get('hosts',''),
+                                location=meta.get('location'),
                                 execution=args.get('execution'),
                                 tools=insights.tool_keys(meta, rows, insights.read(plan)[1] if plan.is_file() else []),
                                 edition=args.get('edition'),
@@ -203,6 +204,10 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
         raise ValueError('测试和补测需要方案')
     if len({rec['host'] for rec in records if rec['host']!='未知'})>1:
         raise ValueError('已选结果来自不同主机，请按主机分别验收')
+    if len({json.dumps(rec.get('location'),sort_keys=True) for rec in records})>1:
+        raise ValueError('结果来自不同 OS 或不同站点，请分别验收')
+    if action=='missing' and any((rec.get('location') or {}).get('os') in ('os2','joint') for rec in records):
+        raise ValueError('远端和联合任务不能用本机同号卡补测，请在原 OS 范围复测')
     peers={rec['peer'] for rec in records if rec['peer'] and any(
         row[0][0]=='hccl' and row[0][3].startswith('32P') for row in rec['samples'])}
     if len(peers)>1:

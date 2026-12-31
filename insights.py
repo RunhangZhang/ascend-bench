@@ -98,7 +98,9 @@ def load(path,rows=None):
     if identity.get('path'):
         meta['CANN 路径']=identity['path']
     meta['CANN 版本']=identity.get('version') or '未记录'
-    return dict(name=p.stem,meta=meta,tools=tools,rows=rows,times=times,
+    if task.get('location'):
+        meta['执行 OS']=task['location']['os'].upper()
+    return dict(name=p.stem,meta=meta,tools=tools,rows=rows,times=times,location=task.get('location'),
                 plan_length=len(plan),topology=args.get('topology') or {},
                 total=len(plan)*args.get('repeat',1) or None)
 
@@ -123,6 +125,8 @@ def counts(data):
 def comparable(new, old):
     """Automatic history comparisons require complete matching samples and known metadata."""
     meta = new['meta']
+    if new.get('location')!=old.get('location'):
+        return False
     if any(meta.get(k) in (None,'','未记录','未知','None')
            for k in ('主机','CANN 路径','CANN 版本','预热','轮次')):
         return False
@@ -242,6 +246,8 @@ def page(out,data,base=None,limit=5,method='mad'):
     html.append('<h2>运行条件</h2>')
     sets=[base,data] if comparison else [data]
     fields=['主机','CANN 路径','npu-smi','测试工具','DMI 策略','执行策略','实测方式','预热','轮次']
+    if data.get('location'):
+        fields.insert(0,'执行 OS')
     html.append(table(['批次',*fields,'通过','失败','待测'],[[s['name']]+[s['meta'].get(k,'—') for k in fields]+list(counts(s)) for s in sets]))
     for batch in sets:
         if '通信配置' in batch['meta']:

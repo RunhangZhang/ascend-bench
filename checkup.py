@@ -279,6 +279,11 @@ def recipe(analysis, ids=None, signature=None):
     for scope,(_,_,row) in zip(expected,plans):
         if scope!=set(row['devices'].split(',')):
             raise ValueError('复测设备与原始计划不一致')
+    locations=[items[i]['data'].get('location') for i in selected]
+    if any(location!=locations[0] for location in locations):
+        raise ValueError('不能混用不同 OS 的复测记录')
+    if locations[0]:
+        cfg['placement']=locations[0]
     note=(f"{len(chosen)} 个异常合并为 {len(tasks)} 个复测任务。"
           "保留原采样次数和实测方式，并发按完整组、阶梯按原命令复测。结果写入新目录。")
     return cfg,note
@@ -333,6 +338,7 @@ def cli(argv,app):
     p.add_argument('--no-spikes',action='store_true')
     p.add_argument('--output',type=Path)
     if command=='retest':
+        p.add_argument('--site',type=Path,help='原任务使用的双 OS 站点')
         p.add_argument('--ids',help='报告中的异常编号，用英文逗号分隔，默认复测全部可复测异常')
         p.add_argument('--save',type=Path,help='仅保存可复用 YAML 方案')
         p.add_argument('--dry-run',action='store_true')
@@ -368,6 +374,8 @@ def cli(argv,app):
         path=Path(tmp)/'retest.yaml'
         path.write_text(yaml,encoding='utf-8')
         flags=['--output',str(args.output)] if args.output else []
+        if args.site:
+            flags+=['--site',str(args.site)]
         if args.dry_run:
             flags.append('--dry-run')
         if args.yes:

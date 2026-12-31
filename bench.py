@@ -51,7 +51,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告','场景一键测试','性能体检与异常复测'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告','场景一键测试','性能体检与异常复测','双 OS 管理'])]
     commercial=environment.resolve(a.edition)=='commercial'
     i=0
     while i<len(stages):
@@ -70,6 +70,10 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v=='双 OS 管理':
+                import dual_cli
+                dual_cli.menu(a.dry_run)
+                continue
             if v=='性能体检与异常复测':
                 import checkup
                 try:
@@ -397,6 +401,9 @@ def report(out,rows,method='mad',source=None):
 def parser_for_tests():
     p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 性能验收：accept --help | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
+    p.add_argument('--os',choices=('auto','os1','os2','both','joint'),help='双 OS 调度，默认仅本机')
+    p.add_argument('--site',help='双 OS 站点 YAML，配合 --os 使用')
+    p.epilog+=' | 双 OS 管理：site --help'
     p.epilog+=' | 场景列表：scenes | 一键测试：scene health --devices 8 --dry-run | 性能体检：health 结果目录 | 异常复测：retest 结果目录 --dry-run'
     selection.arguments(p)
     p.set_defaults(edition='auto')
@@ -425,6 +432,15 @@ def parser_for_tests():
 
 def main():
     import insights
+    if sys.argv[1:2]==['site']:
+        import dual_cli
+        return dual_cli.cli(sys.argv[2:])
+    if sys.argv[1:]==['_node']:
+        import transport
+        return transport.worker()
+    if sys.argv[1:2]==['_dispatch'] and len(sys.argv)==3:
+        import dual_cli
+        return dual_cli.web_dispatch(Path(sys.argv[2]))
     if sys.argv[1:2] in (['health'],['retest']):
         import checkup
         return checkup.cli(sys.argv[1:],sys.modules[__name__])
@@ -467,6 +483,9 @@ def main():
         return batch.cli(sys.argv[1:],sys.modules[__name__])
     p=parser_for_tests()
     a=p.parse_args()
+    if a.os or a.site:
+        import dual_cli
+        return dual_cli.direct(a,sys.argv[1:])
     if a.threshold<0 or not math.isfinite(a.threshold): p.error('阈值必须为非负数')
     if a.report:
         report(a.report,json.loads((a.report/'rows.json').read_text()))

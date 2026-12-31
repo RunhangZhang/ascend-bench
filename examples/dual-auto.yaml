@@ -1,0 +1,8 @@
+name: 智能选择单侧 8 卡健康检查
+placement: {os: auto}
+scenario: health
+settings:
+  devices: auto
+  count: 8
+  warmup: 0
+  repeat: 1
