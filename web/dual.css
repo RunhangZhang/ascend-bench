@@ -1,5 +1,5 @@
 /* Placement is part of the ordinary form. Keep the inventory in Hardware. */
-#placement,#collectiveMode{display:grid;gap:9px;min-width:0}
+#placement{display:grid;gap:9px;min-width:0}
 #placement>.row{justify-content:start;gap:6px 12px}
 #placement label{font-size:15px;color:var(--ink)}
 #osTarget{margin:0;width:auto;max-width:100%;padding:6px 9px;font-size:13px}
@@ -58,7 +58,7 @@
 }
 @media(max-width:480px){
  #manualCards .du-chips{grid-template-columns:repeat(4,minmax(0,1fr))}
- #quantities button,#hcclModes button{flex:1;padding:9px 5px}
+ #quantities button{flex:1;padding:9px 5px}
  #hcclScale button:not(.link){flex:1;min-width:105px}
  #hcclScale #smallGroup{padding:5px}
  #osTarget{max-width:50%;font-size:12px}

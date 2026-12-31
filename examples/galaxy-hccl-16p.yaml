@@ -1,0 +1,13 @@
+# 从已注册的站点发起。使用 OS1 全部 16 卡，指定另一侧时将 os1 改为 os2。
+# 11 个算子 × 4 种展开方式，每次打流扫描 21 档。请先预览并核对设备使用权。
+name: 银河 PR HCCL 16P 全测
+placement: {os: os1}
+tests:
+  - type: hccl
+    ranks: 16
+    op: all
+    mode: all
+    dtype: fp32
+    size: "1KB:1GB"
+    repeat: 1
+    warmup: 0

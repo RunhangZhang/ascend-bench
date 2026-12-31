@@ -17,9 +17,11 @@ files += sorted(str(p) for p in Path('.').glob('test_*31.py'))
 files += ['health.py','checkup.py','ci/web32.cjs','docs/health-v32.png','docs/acceptance-v32.png']
 files += sorted(str(p) for p in Path('.').glob('test_*32.py'))
 files += ['dual.py','dual_cli.py','dual_web.py','osnode.py','transport.py',
-          'ci/dual_fixture.py','ci/web33.cjs','test_dual33.py','docs/dual-v33.png','docs/hccl-32p-v331.png']
+          'ci/dual_fixture.py','ci/web33.cjs','test_dual33.py','docs/dual-v33.png',
+          'docs/hccl-full-v332.png','docs/hccl-selection-v332.png']
 # Explicit examples only. A user-created site file may contain private endpoint details.
 files += ['examples/'+name+'.yaml' for name in ('site.example','dual-auto','dual-both','dual-pairs','dual-joint')]
+files += ['examples/galaxy-hccl-16p.yaml','examples/galaxy-hccl-32p.yaml']
 files += sorted(str(p) for p in Path("web").iterdir() if p.suffix in (".html",".css",".js"))
 files += sorted(str(p) for p in Path("templates").rglob("*.yaml"))
 out = Path(f"dist/Ascend-Bench-v{VERSION}.zip")

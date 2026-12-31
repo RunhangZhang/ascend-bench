@@ -25,6 +25,7 @@ import hardware
 import bench
 import diagnostics
 import environment
+import hccl
 import insights
 import runner
 import scenarios
@@ -34,7 +35,7 @@ from version import VERSION
 BASE = Path(__file__).resolve().parent
 STATIC = {'/': ('index.html','text/html'), '/app.js': ('app.js','text/javascript'),
           '/app.css': ('app.css','text/css')}
-for module in ('projects', 'results', 'dual'):
+for module in ('projects', 'results', 'dual', 'hccl'):
     for extension, mime in [('js','text/javascript'), ('css','text/css')]:
         asset = f'{module}.{extension}'
         STATIC['/'+asset] = (asset,mime)
@@ -535,6 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                                      profiles=hardware.names(),preferred=hardware.preferred(),defaults=catalog.DEFAULTS,
                                      descriptions=catalog.HELP,metrics=catalog.METRICS,levels=catalog.LEVELS,
                                      counts=catalog.COUNTS,operations=catalog.OPS,allowed=sorted(app.allowed,key=int),templates=app.templates,
+                                     hccl=dict(ops=hccl.OPS,modes=hccl.MODES,sizes=hccl.sizes('all')),
                                      dmiUB=str(environment.dmi_path(True) or '未发现'),
                                      toolIssues=[item['issue'] for name,item in caps['tools'].items() if item['issue'] and
                                                  (name!=environment.UB or caps['edition']!='commercial')],

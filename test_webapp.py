@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import runner
+import hccl
 import webapp
 
 FREE='| 8 | Ascend | OK |\nNo running processes found in NPU 8'
@@ -163,3 +164,8 @@ class WebTests(unittest.TestCase):
         self.assertEqual(request('/api/preview',dict(yaml=YAML),Cookie=cookie)[0],200)
         self.assertEqual(request('/files/../report.html',Cookie=cookie)[0],400)
         self.assertEqual(request('/app.js')[0],200)
+        self.assertEqual(request('/hccl.js')[0],200)
+        self.assertEqual(request('/hccl.css')[0],200)
+        info=json.loads(request('/api/info',Cookie=cookie)[2])
+        self.assertEqual(info['hccl'],dict(ops=hccl.OPS,modes=hccl.MODES,sizes=hccl.sizes('all')))
+        self.assertEqual(set(info['operations']),set(hccl.OPS))

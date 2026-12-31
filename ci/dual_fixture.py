@@ -8,6 +8,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from ci.web_fixture import DMI
+from hccl import OPS
 
 SMI="""#!/bin/sh
 for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -65,14 +66,23 @@ if [ "$1" = /proc/sys/kernel/random/boot_id ]; then echo boot{i}; else exec /bin
 ''')
     executable(root/'os1/ssh',SSH)
     executable(root/'mpich/bin/mpirun',"""#!/bin/sh
+set -eu
 echo "$*" >> "$DEMO_DIR/mpilog"
 while [ "$#" -gt 1 ]; do
- if [ "$1" = -b ]; then echo "$2 | 8 | 41 | success"; exit 0; fi
+ case "$1" in
+  -b) size=$2 ;;
+  -e) limit=$2; break ;;
+ esac
  shift
 done
-exit 1
+[ "$size" -gt 0 ] && [ "$limit" -ge "$size" ] || exit 1
+while [ "$size" -le "$limit" ]; do
+ echo "$size | 8 | 41 | success"
+ size=$((size * 2))
+done
 """)
-    executable(root/'cann/tools/hccl_test/bin/all_reduce_test','#!/bin/sh\nexit 0\n')
+    for op in OPS:
+        executable(root/'cann/tools/hccl_test/bin'/(op+'_test'),'#!/bin/sh\nexit 0\n')
     (root/'cann/version.cfg').write_text('version=demo\n')
     os.environ.update(DEMO_DIR=str(root),DEMO_SCRIPT=str(Path(__file__).resolve()),HOME=str(root),
            BENCH_SITE=str(root/'site.yaml'),BENCH_PYTHON=sys.executable,

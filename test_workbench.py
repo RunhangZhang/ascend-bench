@@ -58,8 +58,10 @@ class WorkbenchTests(unittest.TestCase):
         dom.feed(html)
         self.assertFalse({'dualTab','dualStart','dualConsent','dualModes'}.intersection(dom.ids))
         home=html.split('<section id="home">',1)[1].split('</section>',1)[0]
-        for control in ('osTarget','placement','hcclScale','hcclModes','confirm','start'):
+        for control in ('osTarget','placement','hcclScale','hcclModes','hcclOps','hcclFull',
+                        'hcclFrom','hcclTo','hcclAllSizes','hcclPair','confirm','start'):
             self.assertIn('id="'+control+'"',home)
+        self.assertNotIn('id="opBox"',home)
         self.assertEqual(home.count('data-ranks="32"'),1)
         self.assertNotIn('value="joint"',home)
         hardware=html.split('<section id="hardware"',1)[1].split('</section>',1)[0]

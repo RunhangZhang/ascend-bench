@@ -229,19 +229,9 @@ window.Dual=(()=>{
   $('dualReset').onclick=()=>{manual=null;invalidate();};
   for(const b of document.querySelectorAll('[data-ranks]'))b.onclick=()=>choose(+b.dataset.ranks);
   $('smallGroup').onclick=()=>choose(2);
-  for(const b of $('hcclModes').children)b.onclick=()=>{
-   $('metric').value=b.dataset.mode;explain();
-  };
   $('transfer').onclick=()=>{
    $('kind').value='h2d';changeKind(true);configure();
   };
-  $('dualYaml').onclick=run(async()=>{
-   if(!currentPlan||!active())return;
-   const draft=$('yaml').value;
-   if(draft&&draft!==settings.templates[$('template').value]&&draft!==currentPlan.yaml&&
-      !confirm('用本次测试计划替换 YAML 编辑器中的内容？'))return;
-   await editYaml(currentPlan.yaml);
-  });
  }
  async function init(){
   $('sitePanel').hidden=!settings.dual;
@@ -267,18 +257,18 @@ window.Dual=(()=>{
  // These controls describe a request. Only the server's plan names the OS and cards
  // actually selected; never infer an allocation from a local device number.
  function layout(){
-  const on=active(),hccl=collective(),whole=joint();
+  const on=active(),hccl=HcclForm.active(),whole=joint();
   $('placement').hidden=!on;
   $('localSelection').hidden=on;
-  $('dualYaml').hidden=!on||sceneMode;
-  $('hcclScale').hidden=$('collectiveMode').hidden=!hccl;
+  $('dualYaml').hidden=!(on||hccl)||sceneMode;
+  $('hcclScale').hidden=!collective();
   $('countTitle').textContent=hccl?'通信规模':on&&target()==='both'?'每侧用几张卡':'用几张卡';
-  $('quantities').hidden=hccl&&ranks>=16;
+  $('quantities').hidden=collective()&&ranks>=16;
   $('executionBox').hidden=$('capBox').hidden=hccl;
   $('editionBar').hidden=yamlMode||hccl;
   const editionParent=on&&!sceneMode?$('advanced'):$('workGrid').querySelector('.sheet');
   if($('editionBar').parentNode!==editionParent)editionParent.prepend($('editionBar'));
-  $('metricBox').hidden=paired();
+  $('metricBox').hidden=hccl||paired();
   for(const btn of $('quantities').children){
    const n=parseInt(btn.textContent);
    btn.hidden=on&&(!supports(n)||hccl&&n===16);
@@ -302,8 +292,6 @@ window.Dual=(()=>{
   mark($('smallGroup'),ranks<16);
   $('smallGroup').textContent=ranks<16?'小卡组':'小卡组 ›';
   $('smallGroup').setAttribute('aria-expanded',String(ranks<16));
-  $('collectiveOp').textContent=[$('op').value,$('dtype').value,$('size').value].join(' · ');
-  for(const b of $('hcclModes').children)mark(b,b.dataset.mode===$('metric').value);
   mark($('transfer'),paired());
  }
  function allocation(plan,failed=false){

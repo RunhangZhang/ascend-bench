@@ -1,8 +1,8 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ascend Bench · 测试平台</title><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/projects.css"><link rel="stylesheet" href="/results.css">
-<link rel="stylesheet" href="/dual.css">
-<script src="/results.js" defer></script><script src="/projects.js" defer></script><script src="/dual.js" defer></script><script src="/app.js" defer></script></head>
+<link rel="stylesheet" href="/dual.css"><link rel="stylesheet" href="/hccl.css">
+<script src="/results.js" defer></script><script src="/projects.js" defer></script><script src="/dual.js" defer></script><script src="/hccl.js" defer></script><script src="/app.js" defer></script></head>
 <body>
 <div id="gate"><form id="login"><div class="logo"><i></i>Ascend Bench</div>
 <h1>连接测试平台</h1><p>输入服务终端显示的访问码。重启服务后请使用新码。</p>
@@ -41,18 +41,14 @@
 <div hidden><label>测试类型<select id="kind"><option value="h2d">H2D · 主机到设备</option><option value="d2h">D2H · 设备到主机</option><option value="p2p">P2P · 卡间传输</option><option value="matrix">P2P · 性能矩阵</option><option value="flops">算力</option><option value="hccl">HCCL · 集合通信</option></select></label>
 </div></div>
 <div id="bindingPanel" class="devicebar" hidden><label class="check"><input id="reuse" type="checkbox">跟随工作台选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div>
-<div class="field" id="cardChoice"><div class="row"><h2 id="countTitle">用几张卡</h2><small id="freeCount">正在读取设备…</small></div>
+<div class="field" id="cardChoice"><div class="row"><h2 id="countTitle">用几张卡</h2><small id="freeCount">正在读取设备…</small>
+<div class="line" id="hcclPresets" hidden><button id="hcclSingle" class="link">恢复单项</button>
+<button class="light" id="hcclFull" aria-describedby="hcclPresetHint">银河 PR 全测</button></div></div>
 <div id="hcclScale" class="choices" role="group" aria-label="HCCL 通信规模" hidden>
 <button data-ranks="16">单 OS · 16 卡</button><button data-ranks="32">整机 · 32 卡</button>
 <button id="smallGroup" class="link" aria-expanded="false" aria-controls="quantities">小卡组 ›</button>
 </div>
 <div class="choices" id="quantities"><button>1 卡</button><button>2 卡</button><button>4 卡</button><button>8 卡</button><button>16 卡</button></div>
-<div id="collectiveMode" hidden>
-<div class="row"><h2>打流模式</h2><small id="collectiveOp"></small></div>
-<div class="choices" role="group" aria-label="打流模式" id="hcclModes">
-<button data-mode="aiv">AIV</button><button data-mode="ccu">CCU</button><button data-mode="aiv,ccu">AIV + CCU</button>
-</div>
-</div>
 <div id="placement" hidden>
 <div class="row">
 <label for="osTarget" id="targetLabel">执行设备</label>
@@ -92,6 +88,32 @@
 <div id="picked" role="status"></div><small id="message">仅可选择已授权且健康空闲的卡。空闲状态不代表已预约。</small></div>
 </div>
 <div id="formPane">
+<div id="collectiveMode" hidden>
+<div class="hc-field">
+<div class="row"><h2>展开方式 <small>可多选</small></h2>
+<div class="line"><button class="link" id="hcclPair" title="仅选 AIV 和 CCU，保留算子和数据量">AIV + CCU</button>
+<button class="link" id="hcclAllModes" aria-controls="hcclModes">全选</button></div></div>
+<div id="hcclModes" role="group" aria-label="展开方式"></div>
+</div>
+<div class="hc-selects">
+<div class="hc-field">
+<div class="row"><h2>算子 <small id="hcclOpCount"></small></h2>
+<button class="link" id="hcclAllOps" aria-controls="hcclOps">全选</button></div>
+<button id="hcclOpToggle" aria-controls="hcclOps" aria-expanded="false"><span id="hcclOpNames"></span><span>选择算子 ›</span></button>
+</div>
+<label class="hc-field" id="dtypeBox">数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
+</div>
+<div id="hcclOps" role="group" aria-label="集合算子" hidden></div>
+<div class="hc-field">
+<div class="row"><h2>数据量 <small id="hcclSizeCount"></small></h2>
+<button id="hcclAllSizes" class="link">完整阶梯</button></div>
+<div class="hc-sizes">
+<div class="choices" role="group" aria-label="数据量选择"><button id="hcclFixed">单档</button><button id="hcclRange">阶梯</button></div>
+<div class="hc-bounds"><select id="hcclFrom" aria-label="单档数据量"></select>
+<span id="hcclArrow" aria-hidden="true" hidden>→</span><select id="hcclTo" aria-label="结束数据量" hidden></select></div>
+</div></div>
+<small id="hcclPresetHint"></small>
+</div>
 <div class="field"><div class="row"><h2>测试档位</h2><small id="sampling"></small></div>
 <div class="choices" id="levels"><button data-level="quick">快速</button><button data-level="standard">标准</button><button data-level="stable">稳定性</button></div><div hidden><label>测试档位<select id="level"><option value="quick">快速验证 · 1 次</option><option value="standard">标准测试 · 2 + 5 次</option><option value="stable">稳定性 · 5 + 30 次</option></select></label>
 </div></div>
@@ -102,8 +124,6 @@
 <label id="capBox"><span id="capTitle">每组卡数上限</span><input id="concurrency" type="number" min="1" max="256" placeholder="留空使用全部已选卡"></label>
 <label>重复轮数<input id="repeat" type="number" min="1" value="1"></label>
 <label>外部预热次数<input id="warmup" type="number" min="0" value="0"></label>
-<label id="opBox" hidden>算子<select id="op"></select></label>
-<label id="dtypeBox" hidden>数据类型<select id="dtype"><option>fp32</option><option>fp16</option><option>bf16</option></select></label>
 </div><div class="guide"><strong>测试说明</strong><p id="tip"></p><p id="modeTip"></p></div><button class="light" id="reset">恢复推荐参数</button></div>
 </div>
 <div id="yamlPane" hidden>

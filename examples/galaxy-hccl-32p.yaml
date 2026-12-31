@@ -1,0 +1,13 @@
+# 从已注册的站点发起。由 OS1 发起，每侧各 16 卡，地址和网卡从站点读取。
+# 11 个算子 × 4 种展开方式，每次打流扫描 21 档。请先预览并核对设备使用权。
+name: 银河 PR HCCL 32P 全测
+placement: {os: joint}
+tests:
+  - type: hccl
+    ranks: 32
+    op: all
+    mode: all
+    dtype: fp32
+    size: "1KB:1GB"
+    repeat: 1
+    warmup: 0

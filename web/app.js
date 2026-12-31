@@ -4,8 +4,7 @@ let settings, job={}, yamlMode=false, sceneMode=false, scene, previewSeq=0;
 const allOptions = {
  h2d:[['default:latency','时延'],['ubmem:bw','UBMEM 带宽'],['acl:bw','ACL 自动阶梯']],
  p2p:[['urma:latency','URMA 时延'],['ubmem:latency','UBMEM 时延'],['urma:bw','URMA 带宽'],['ubmem:bw','UBMEM 带宽']],
- flops:['fp16','bf16','fp32','hf32','int8','hif8','mxfp4','fp8','mxfp8'],
- hccl:[['aiv,ccu','AIV + CCU'],['aiv','AIV'],['ccu','CCU'],['default','Default'],['aicpu_ts','AICPU TS']]
+ flops:['fp16','bf16','fp32','hf32','int8','hif8','mxfp4','fp8','mxfp8']
 };
 const options={};
 function list(id,items){
@@ -122,6 +121,16 @@ $('editScene').onclick=run(async()=>{
  if($('yaml').value&&!confirm('用当前场景的完整计划替换 YAML 编辑器中的内容？'))return;
  await editYaml(currentPlan.yaml);
 });
+$('dualYaml').onclick=run(async()=>{
+ if(!currentPlan||(!Dual.active()&&!HcclForm.active()))return;
+ const source=currentPlan;
+ const yaml=Dual.active()?source.yaml:(await api('suite',{yaml:source.yaml})).yaml;
+ if(source!==currentPlan||screen!=='home')return;
+ const draft=$('yaml').value;
+ if(draft&&draft!==settings.templates[$('template').value]&&draft!==yaml&&
+    !confirm('用本次测试计划替换 YAML 编辑器中的内容？'))return;
+ await editYaml(yaml);
+});
 function fold(key,area,open,label){
  $(area).hidden=!open;
  $(key).setAttribute('aria-expanded',String(open));
@@ -159,12 +168,17 @@ for(const button of $('quantities').children)button.onclick=()=>choose(parseInt(
 for(const button of document.querySelectorAll('[data-kind]')){
  button.onclick=()=>{
   const k=button.dataset.kind;
+  if(k==='hccl'&&HcclForm.active())return;
   $('kind').value=k;
+  if(k==='hccl'){
+   HcclForm.reset();
+   fold('advancedToggle','advanced',false,'高级参数 ›');
+  }
   if(k!=='p2p')fold('moreKinds','otherKinds',false,'更多测试 ＋');
   if(Dual.active())Dual.changeKind();
   if(!supports(selected().length))recommended=true;
   configure();
-  if(['hccl','flops','p2p'].includes(k)&&!Dual.active()){
+  if(['flops','p2p'].includes(k)&&!Dual.active()){
    fold('advancedToggle','advanced',true,'收起参数 ‹');
   }
  };
@@ -186,6 +200,7 @@ function reflectCards(){
 function describe(){
  Dual.layout();
  reflectCards();
+ const collective=HcclForm.layout();
  $('consent').textContent='正在核对计划…';
  if(sceneMode){
   $('planTitle').textContent=scene.name;
@@ -212,19 +227,18 @@ function describe(){
  let dispatch={auto:'自动 · 原生优先',serial:'逐卡串行',parallel:'多进程并发',native:'仅原生多卡'}[mode];
  if(k==='matrix')dispatch=mode==='serial'?'逐对串行':'独立卡对并行';
  else if(k==='p2p')dispatch=latency?'单卡对':'单卡对 · 单向及双向';
- else if(k==='hccl')dispatch=$('metric').selectedOptions[0].textContent+' · '+$('op').value;
+ else if(collective)dispatch=collective.dispatch;
  else if(count===1)dispatch='单卡';
  if(!$('concurrency').disabled&&$('concurrency').value)dispatch+=' · 上限 '+$('concurrency').value;
  const metric=$('metric').selectedOptions[0]?.textContent||'';
  $('sampling').textContent=sampling;
- $('summary').textContent=k==='hccl'?
-  [metric,$('op').value,$('dtype').value,$('size').value].join(' · '):
+ $('summary').textContent=collective?collective.summary:
   [metric,$('sizeBox').hidden?'':$('size').value,dispatch].filter(Boolean).join(' · ');
  $('planTitle').textContent=yamlMode?'检查方案中…':count+' 卡 · '+name;
  $('planDescription').textContent=yamlMode?'卡号和执行方式以解析后的方案为准。':Dual.paired()?
   '在同一卡组依次测量主机到设备、设备到主机的阶梯带宽。':k==='matrix'?
-  '测量 '+count*(count-1)+' 条有向链路，生成'+(latency?'时延':'带宽')+'矩阵。':k==='hccl'?
-  $('op').value+' · '+settings.operations[$('op').value]+'，数据类型 '+$('dtype').value+'。':settings.descriptions[k];
+  '测量 '+count*(count-1)+' 条有向链路，生成'+(latency?'时延':'带宽')+'矩阵。':collective?
+  collective.description:settings.descriptions[k];
  $('dispatch').textContent=yamlMode?'按方案':dispatch;
  $('samples').textContent=yamlMode?'按各项配置':sampling;
  $('measurement').textContent=yamlMode?'综合报告':k==='hccl'?'时延 · 带宽':k==='flops'?(choice==='int8'?'TOPS':'TFLOPS'):
@@ -291,21 +305,19 @@ function explain(resetSize=false){
   serial:'每次只测一张卡，可用作并发性能保持率的参考。'
  }[mode]:k==='matrix'&&mode!=='serial'?'同时运行不共享设备的卡对。':'';
 
- const hide=k==='flops'||choice==='acl:bw';
+ const hide=k==='flops'||k==='hccl'||choice==='acl:bw';
  $('sizeBox').hidden=hide;
  if(resetSize)$('size').value=hide?'':choice==='urma:bw'?'4MB':'4KB';
  $('tip').textContent=settings.descriptions[k]+' '+(settings.metrics[choice]||settings.metrics[metric]||'')+
-  (k==='hccl'?' 当前算子 '+settings.operations[$('op').value]+(Dual.active()?'。整机使用两侧各 16 卡，单 OS 可用 2、4、8 或 16 卡。':'。按升序选择 2、4、8 或 16 卡。'):
+  (k==='hccl'?' 每个算子和展开方式的组合独立打流。阶梯在一次 MPI 作业内完成，外部预热不计入结果。':
   ' 工具 '+(commercial()||choice.startsWith('urma:')?'ascend-dmi':'ascend-dmi-ub')+'。')+
   (choice==='urma:bw'?' 使用标准 P2P 带宽命令，实际通路以工具和环境为准。':'');
  invalidate();
 }
 function configure(){
  const k=$('kind').value;
- list('metric',options[k]);$('metric').value=settings.defaults[k][0];
+ list('metric',options[k]||[]);$('metric').value=settings.defaults[k][0];
  applyCapabilities();
- $('opBox').hidden=$('dtypeBox').hidden=k!=='hccl';
- $('op').selectedIndex=$('dtype').selectedIndex=0;
  explain(true);if(recommended)defaults();
 }
 function applyCapabilities(){
@@ -325,21 +337,21 @@ function applyCapabilities(){
   option.textContent=option.dataset.label;
   if(option.disabled)option.textContent+=needsUB?' · 仅增强版':' · 缺少商用工具';
  }
- if($('metric').selectedOptions[0].disabled)$('metric').value=serial?settings.defaults[k][0]:'ubmem:bw';
+ if($('metric').selectedOptions[0]?.disabled)$('metric').value=serial?settings.defaults[k][0]:'ubmem:bw';
 }
 $('kind').onchange=configure;
 $('execution').onchange=()=>explain();
 $('metric').onchange=()=>explain(true);
-$('op').onchange=()=>explain();
 $('level').onchange=()=>{
  const [w,r]=settings.levels[$('level').value];
  $('warmup').value=w;$('repeat').value=r;invalidate();
 };
 $('reset').onclick=()=>{
  if(Dual.active())Dual.reset();
+ if(HcclForm.active())HcclForm.reset();
  $('execution').value='auto';$('concurrency').value='';recommended=true;$('level').value='quick';$('level').onchange();configure();
 };
-for(const el of document.querySelectorAll('#formPane input,#formPane select,#yaml')) el.addEventListener('input',invalidate);
+for(const el of document.querySelectorAll('#advanced input,#advanced select,#yaml')) el.addEventListener('input',invalidate);
 $('template').onchange=()=>{closeSuite();$('matched').textContent='选择规格后点击按规格生成。';$('yaml').value=settings.templates[$('template').value];invalidate();};
 $('upload').onchange=run(async()=>{
  const f=$('upload').files[0];if(!f)return;
@@ -499,7 +511,7 @@ function build(){
    if(ids.length===16&&ids.join(',')!==Array.from({length:16},(_,i)=>i).join(','))throw Error('16 卡模式需要 0–15 全部设备');
    if(ids.length!==16)test.devices=ids;
   }
-  Object.assign(test,{op:$('op').value,dtype:$('dtype').value,mode:metric,size:$('size').value});
+  Object.assign(test,HcclForm.task());
  }else{
   if(!placed)test[type==='p2p'?'pair':'devices']=ids;
   if(type==='flops')test.precision=metric;
@@ -592,7 +604,8 @@ async function previewPlan(){
    $('planTitle').textContent=plan.name;
    $('planDescription').textContent='实际设备 '+plan.devices.join(', ')+' · '+plan.tasks+' 项测试';
   }
-  $('planned').textContent=yamlMode||sceneMode||plan.total>1?plan.tasks+' 项测试 · '+plan.total+' 个正式计划':'';
+  $('planned').textContent=HcclForm.active()?HcclForm.planned(plan):
+   yamlMode||sceneMode||plan.total>1?plan.tasks+' 项测试 · '+plan.total+' 个正式计划':'';
   $('consent').textContent='我已获准使用这 '+plan.devices.length+' 张卡';
   Dual.present(plan);
   $('saveProject').hidden=!!plan.distribution;
@@ -686,10 +699,11 @@ async function reuseConfig(text){
  $('edition').value=t.edition||'auto';showTools();
  $('kind').value=k;$('execution').value=t.execution;
  $('devices').value=ids.join(',');configure();
- $('metric').value=t.mode||t.precision||(t.backend+':'+t.metric);
- if($('metric').selectedOptions[0]?.disabled)return editYaml(text);
- if(t.op)$('op').value=t.op;
- if(t.dtype)$('dtype').value=t.dtype;
+ if(k==='hccl')HcclForm.restore(t);
+ else{
+  $('metric').value=t.precision||(t.backend+':'+t.metric);
+  if($('metric').selectedOptions[0]?.disabled)return editYaml(text);
+ }
  explain(true);
  $('size').value=t.size??'';$('concurrency').value=t.concurrency??'';
  $('repeat').value=t.repeat;$('warmup').value=t.warmup;
@@ -716,7 +730,7 @@ async function init(){
  }
  $('scope').textContent=settings.allowed.length===16?'授权范围 · 0–15':settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
  refreshProfiles(settings.profiles,settings.preferred);fillTemplates('quick');
- list('op',['all_reduce','reduce_scatter','reduce_scatterv','reduce','all_gather','all_gatherv','alltoall','alltoallv','alltoallvc','broadcast','scatter']);
+ HcclForm.init();
  configure();await poll();
  if(!started){
   started=true;

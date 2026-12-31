@@ -1,6 +1,8 @@
 """Black-box plans and runs with separate, disposable OS1 and OS2 command trees."""
 import contextlib
+import csv
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ import checkup
 from ci.dual_fixture import setup
 import dual
 import dual_cli
+import hccl
 import insights
 import results
 import transport
@@ -595,6 +598,65 @@ class FakeServer(unittest.TestCase):
         edit['config']['allow_os2']=''
         self.assertEqual(app.registry.handle(app,edit)['config']['allow_os2'],[])
         self.assertEqual(dual.read(self.file)['allow_os2'],[])
+        self.assertUnoccupied()
+
+    def test_36_full_hccl_presets_match_web_and_reports(self):
+        self.free()
+        self.assertEqual((len(hccl.OPS),len(hccl.MODES)),(11,4))
+        combinations=set(itertools.product(hccl.MODES,hccl.OPS,[2**e for e in range(10,31)]))
+        for ranks,location in [(16,'os1'),(32,'joint')]:
+            with self.subTest(ranks=ranks):
+                file=ROOT/'examples'/f'galaxy-hccl-{ranks}p.yaml'
+                plan=self.ui.plan(file.read_text())
+                self.assertEqual((plan['mode'],plan['tasks'],plan['total']),(location,1,44))
+                self.assertEqual(plan['commands'].count(f'-n {ranks} '),44)
+                self.assertEqual(plan['commands'].count('-b 1024 -e 1073741824 -f 2 -d fp32 -p 16'),44)
+                self.assertEqual(plan['commands'].count('-r 0'),12)
+                self.assertEqual(self.ui.plan(plan['yaml']),plan)
+                self.assertFalse((self.root/'mpilog').exists())
+                folder=self.out/str(ranks)
+                self.command('run',file,'--yes','--output',folder)
+                calls=(self.root/'mpilog').read_text().splitlines()
+                self.assertEqual(len(calls),44)
+                self.assertTrue(all(('-envall' in cmd)==(ranks==32) for cmd in calls))
+                (self.root/'mpilog').unlink()
+                raw,=folder.rglob('rows.json')
+                summary,=folder.rglob('batch.json')
+                with (raw.parent/'HCCL性能.csv').open(encoding='utf-8-sig',newline='') as stream:
+                    entries=list(csv.reader(stream))[1:]
+                self.assertEqual(len(entries),924)
+                self.assertEqual({(e[0],e[1],int(e[3])) for e in entries},combinations)
+                self.assertTrue(all(e[2]==f'{ranks}P fp32' and e[4]=='1' and float(e[5])==8
+                                    and float(e[6])==41 for e in entries))
+                with (summary.parent/'HCCL性能.csv').open(encoding='utf-8-sig',newline='') as stream:
+                    self.assertEqual([row[2:] for row in list(csv.reader(stream))[1:]],entries)
+                with (raw.parent/'AIV与CCU对比.csv').open(encoding='utf-8-sig') as stream:
+                    self.assertEqual(len(list(csv.reader(stream)))-1,231)
+                rows=insights.load(raw)
+                self.assertEqual(rows['location']['os'],location)
+                self.assertEqual(len(rows['rows']),1848)
+                self.assertTrue(all(r[11]=='PASS' for r in rows['rows']))
+                for parent,book in ((raw.parent,'benchmark.xlsx'),(summary.parent,'batch.xlsx')):
+                    self.assertTrue((parent/'report.html').is_file())
+                    self.assertTrue((parent/book).is_file())
+
+    def test_37_partial_operators_modes_and_busy_full_plan(self):
+        self.free()
+        request=joint()
+        t=request['tests'][0]
+        t.update(op=['reduce','all_gather'],mode=['default','aicpu_ts'],size='8KB:1MB',repeat=3)
+        plan=self.ui.plan(json.dumps(request))
+        self.assertEqual(plan['total'],12)
+        self.assertEqual(plan['commands'].count('-b 8192 -e 1048576 -f 2'),4)
+        for op,mode in itertools.product(t['op'],t['mode']):
+            self.assertIn(f'/{op}_test -b 8192 -e 1048576 -f 2 -d fp32 -p 16 -a {mode}',plan['commands'])
+        for field,value in [('op',[]),('mode',[]),('size','8KB:4KB')]:
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                self.ui.plan(json.dumps(dict(request,tests=[dict(t,**{field:value})])))
+        ticket=self.ui.prepare((ROOT/'examples/galaxy-hccl-32p.yaml').read_text())['ticket']
+        (self.root/'os2/busy-3').touch()
+        with self.assertRaisesRegex(ValueError,'OS2.*3'):
+            self.ui.start(dict(ticket=ticket,confirm=True))
         self.assertUnoccupied()
 
 
