@@ -38,8 +38,9 @@ for module in ('projects', 'results'):
     for extension, mime in [('js','text/javascript'), ('css','text/css')]:
         asset = f'{module}.{extension}'
         STATIC['/'+asset] = (asset,mime)
-REPORTS = {'report.html','matrix.html','comparison.html','doctor.html'}
+REPORTS = {'report.html','matrix.html','comparison.html','doctor.html','health.html'}
 DOWNLOADS = {'matrix.csv','并发统计.csv','routes.json','acceptance.xlsx','project.xlsx','galaxy.xlsx','acceptance.json','doctor.json','batch.xlsx','benchmark.xlsx','comparison.csv','性能分布.csv','尖峰明细.csv',
+             'health.xlsx','health.json','体检明细.csv',
              '验收明细.csv','验收汇总.csv','批次汇总.csv','统计.csv','明细.csv','HCCL性能.csv','AIV与CCU对比.csv'}
 MODES = {'pause':'pause','resume':'run','stop':'stop'}
 
@@ -137,6 +138,11 @@ class Platform:
                 path=Path(tmp)/'suite.yaml'
                 path.write_text(data['yaml'])
                 cfg=batch.load_config(path)
+        if isinstance(cfg,dict) and 'retest' in cfg:
+            import checkup
+            if 'selection' in data:
+                raise ValueError('复测使用原卡组，请关闭跟随选卡')
+            cfg=checkup.from_yaml(cfg,None,platform=self)
         if 'profile' in data and isinstance(cfg,dict):
             cfg.pop('profile',None)
             hardware.attach(cfg,data.get('profile'))
@@ -181,7 +187,11 @@ class Platform:
             path = Path(tmp)/'test.yaml'
             path.write_text(text)
             cfg = batch.load_config(path)
-        frozen=batch.normalize(cfg,allowed=self.allowed)
+        if isinstance(cfg,dict) and 'retest' in cfg:
+            import checkup
+            frozen=checkup.from_yaml(cfg,None,platform=self)
+        else:
+            frozen=batch.normalize(cfg,allowed=self.allowed)
         if frozen is not cfg:
             cfg=frozen
             text=batch.dump_config(cfg)

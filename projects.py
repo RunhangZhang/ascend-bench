@@ -239,19 +239,28 @@ def _evaluate(platform, doc, full):
             source_by_path[rel].update(used=False, reason='已优先使用原生多卡结果')
     context['records'] = used
     values, _ = acceptance.index(used)
-    gaps = []
-    for key, (repeat, _, _) in targets.items():
+    assessed = {}
+    rates = acceptance.rate_summary(targets, values, cfg.get('profile'), details=assessed)
+    gaps, failures = [], []
+    for key, point in assessed.items():
+        if point['verdict'] not in ('缺样','未达标'):
+            continue
         kind, backend, op, group, device, size, item, unit = key
-        have = len(values.get(key, []))
-        if have < repeat:
-            gaps.append(dict(metric=' · '.join((kind.upper(), backend, op, item)), group=group,
-                             device=device, size=size, unit=unit, need=repeat-have, required=repeat, have=have))
-    count = len(targets)
+        row = dict(metric=' · '.join((kind.upper(), backend, op, item)), group=group,
+                   device=device, size=size, unit=unit, required=point['required'], have=point['have'])
+        if point['verdict']=='缺样':
+            gaps.append(dict(row, need=point['required']-point['have']))
+        else:
+            deviation = 100 * (point['mean'] / point['limit'] - 1)
+            failures.append(dict(row, mean=point['mean'], limit=point['limit'],
+                                 source=point['source'], deviation=deviation))
+    failures.sort(key=lambda row: -abs(row['deviation']))
     text = batch.dump_config(todo) if todo else None
     plan = platform.plan(text) if text else None
-    note = f'已覆盖 {count-len(gaps)}/{count} 项 · 缺 {len(gaps)} 项 · 采用 {len(used)} 个来源'
-    result = dict(name=project['name'], updated=project['updated'], total=count, covered=count-len(gaps),
-                  missing=len(gaps), pending=plan['tasks'] if plan else 0, devices=project['devices'],
+    note = acceptance.rate_text(rates) + f' · 采用 {len(used)} 个来源'
+    result = dict(name=project['name'], updated=project['updated'], total=rates['total'], covered=rates['covered'],
+                  rates=rates, failures=failures, missing=rates['missing'],
+                  pending=plan['tasks'] if plan else 0, devices=project['devices'],
                   issues=plan['issues'] if plan else [], note=note, gaps=gaps, sources=sources, plan=plan)
     signature = json.dumps([project['updated'], doc['project_id'], full, text, plan, used], sort_keys=True)
     result['signature'] = hashlib.sha256(signature.encode()).hexdigest()
@@ -308,4 +317,4 @@ def handle(platform, data):
     dest = acceptance.folder(platform.root)
     summary = acceptance.write(context, dest)
     files = [str(file.relative_to(platform.root)) for file in sorted(dest.iterdir()) if file.is_file()]
-    return dict(note=result['note'], summary=summary, files=files)
+    return dict(note=result['note'], summary=summary, rates=result['rates'], files=files)

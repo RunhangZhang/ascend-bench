@@ -1,10 +1,12 @@
-# Ascend Bench V3.1.0
+# Ascend Bench V3.2.0
 
 用于昇腾 NPU 的 Web 和命令行测试工具。支持 P2P、H2D、D2H、算力、P2P 方向矩阵及 HCCL 集合通信，可从交互菜单选择测试，也可用命令行复跑同一配置。
 
-**V3.1.0** 增加商用版自动适配、7 个测试场景和统一智能选卡。升级后重启 Web 服务，沿用原有 `--results` 目录。**原先在 Shell 用 `--devices auto` 选择所有空闲卡的脚本需要调整**，现在普通任务默认 1 张，矩阵默认 2 张，需要多卡请写明 `--count` 或固定卡号。
+**V3.2.0** 测试结束后自动生成性能体检报告。可以定位异常、勾选复测，并在项目页分别查看数据覆盖率和验收达标率。升级后重启 Web 服务，沿用原有 `--results` 目录。保留原始结果目录即可给旧任务补做体检。
 
-[快速启动](#开始使用) · [一键场景](#一键场景) · [智能选卡](#智能选卡) · [项目验收](#项目验收) · [远程访问](#web-测试平台) · [批量测试](#yaml-批量验收) · [打包分发](#打包与分发)
+**从 V3.0 或更早版本升级**　原先在 Shell 用 `--devices auto` 选择所有空闲卡的脚本需要调整，现在普通任务默认 1 张，矩阵默认 2 张，需要多卡请写明 `--count` 或固定卡号。
+
+[快速启动](#开始使用) · [性能体检与异常复测](#性能体检与异常复测) · [一键场景](#一键场景) · [智能选卡](#智能选卡) · [项目验收](#项目验收) · [远程访问](#web-测试平台) · [批量测试](#yaml-批量验收) · [打包分发](#打包与分发)
 
 ![工作台场景测试，模拟双工具环境选中整机基础性能](docs/scenes-v31.png)
 
@@ -25,7 +27,7 @@
 
 ![仅安装标准 DMI 时的场景菜单，模拟环境](docs/commercial-v31.png)
 
-**本版验证**　Python 3.9 和 3.12 离线回归，模拟 NPU 与 DMI 的浏览器测试，以及先前四卡实机日志回放。11 个历史用例的 226 条实测数据重新解析后与原记录一致。V3.1 未进行新一轮实机测试，页面截图均为模拟数据。
+**本版验证**　Python 3.9 和 3.12 离线回归，模拟 NPU 与 DMI 的浏览器测试，以及先前四卡实机日志回放。11 个历史用例的 226 条实测数据重新解析后与原记录一致。V3.2 未进行新一轮实机测试，页面截图均为模拟数据。
 
 <details>
 <summary>过往版本的验证记录</summary>
@@ -53,6 +55,70 @@
 **历史验证范围**　V2.0.1 已用临时安装目录和模拟设备验证两种模式及浏览器诊断，未在真实 NPU 上复测。V2.0 在 Linux 测试机通过 HTTP 验证单卡 H2D 两批共 6 轮、暂停与继续、授权卡组限制、历史报告及基线对比，7 套 YAML 模板完成命令预览。浏览器交互使用模拟设备验证。V1.9 在 950PR 上实测双卡 AllReduce，覆盖 FP32 的 AIV/CCU 对比和 AIV 的 FP16、BF16 小样本，底层日志确认仅访问所选卡。4、8、16、32 卡本次只验证命令生成。V1.5 曾在 16 卡和 32 卡上分别完成 AIV、CCU 的 4KB AllReduce。其他规模、算子与精度组合需在目标环境单独验证。
 
 </details>
+
+## 性能体检与异常复测
+
+**在 Web 上查看**　打开「任务与报告」，选择一个已结束的任务。在「性能体检」按未达标、历史劣化、同组偏差、尖峰或执行失败筛选，点「定位指标」查看卡号、档位与对比值。展开「判定口径与历史来源」可核对阈值和实际引用的历史任务。
+
+![模拟三卡阶梯带宽测试，150 项指标中有 3 项异常，支持定位和勾选复测](docs/health-v32.png)
+
+**复测**　勾选要重跑的异常，点「复测已选」。未勾选时可复测筛选结果或全部可复测项。核对设备、命令和采样次数，确认用卡授权后启动。Web 会重查选中项和设备状态，授权范围不足、设备忙或报告发生变化时不会按旧预览启动。结果写入新批次，保留原始数据。
+
+- 串行只复测对应设备或有向卡对。并发保留完整卡组，原生多卡和回退后的多进程分别重建。P2P 并发只复测原组中的有向卡对。HCCL 保留卡组、算子、模式、精度和数据量范围。自定义 MPI 和 HCCL 测试路径时，先用 `BENCH_MPI_HOME` 和 `BENCH_HCCL_DIR` 指向与原记录相同的工具目录。
+- 同一命令产生的多个异常会合并。例如四卡 H2D 自动阶梯中，卡 9 的两档带宽异常只生成一个四卡阶梯任务。预热和正式轮次沿用原值。
+- 检测到异常不会自动占卡。原始计划缺失的旧数据仅供分析。需要补齐缺失样本时，使用[项目验收](#项目验收)里的补测功能。
+
+### 从 Shell 体检已有结果
+
+运行 `./ascend-bench` 选 **14 性能体检与异常复测**，或用以下命令。把 `RESULT` 换成含 `rows.json`、`batch.json` 或 `web.json` 的结果目录，编号取自本次体检报告。`health` 只分析已有结果，`scene health` 会安排新测试。
+
+```bash
+RESULT=results/batch-20260101-120000-000000
+./ascend-bench health "$RESULT"
+./ascend-bench retest "$RESULT" --dry-run
+./ascend-bench retest "$RESULT" --ids 1,2 --save selected.yaml
+./ascend-bench run selected.yaml --dry-run
+# 获得原卡组使用权后，交互确认并启动
+./ascend-bench retest "$RESULT" --ids 1,2
+```
+
+报告包含 `health.html`、`health.json`、`体检明细.csv`，安装 openpyxl 后还会生成 `health.xlsx`。`health --output 目录` 可另存报告。`retest` 省略 `--ids` 时选择全部可复测项，`--save` 仅保存到新文件。使用 `--profile 规格名` 或 `--baseline 历史结果目录` 手工体检后，按编号复测时请传入相同选项。报告或历史参考已变化时请重新生成报告并核对编号。
+
+### 在 YAML 中设置判定规则
+
+以下配置保存为 `check.yaml`，运行 `./ascend-bench run check.yaml --dry-run` 预览。Web 可粘贴到「方案与 YAML」。示例使用商用版逐卡测试。把设备换成已获分配的卡号，并按实际硬件规格设置验收线。未设置目标时仍可筛查同组偏差、历史劣化和尖峰。
+
+```yaml
+name: 三卡带宽体检
+settings: {devices: [8, 9, 10], edition: commercial, warmup: 1, repeat: 10}
+health:
+  peer_threshold: 10
+  history_threshold: 5
+  min_peers: 3
+  method: mad
+  spikes: true
+tests:
+  - {type: h2d, backend: acl, metric: bw}
+  - {type: d2h, backend: acl, metric: bw}
+```
+
+| 判定项 | 默认规则 |
+|---|---|
+| 验收线 | 同单位手工 `target` 和 `unit` 优先，其次用硬件规格。按正式样本原始均值判定，时延不得高于上限，带宽和算力不得低于下限。不同档位应按规格分别设线 |
+| 同组偏差 | 同一任务、实测方式、组别、方向、档位和单位至少有 3 个可比设备或有向卡对，含自身。相对组内中位数，带宽或算力降低、时延升高超过 10% 时提示。P2P 缺少拓扑分类或规格分组时跳过，HCCL 跳过此规则 |
+| 历史劣化 | 从同目录最近 20 个更早的同类结果中，按子任务查找最近的完整匹配项。主机、CANN 路径和版本、工具、卡组、拓扑、采样及实测指标需可比。性能劣化超过 5% 时提示。条件不足则跳过 |
+| 尖峰 | 每组至少 10 个成功样本，默认用 MAD，可改为 `iqr` 或设置 `spikes: false`。保留尖峰参与原始均值和验收 |
+| 执行失败 | 单列失败命令及原因。缺样、无有效验收线分别列出，均不算达标或未达标 |
+
+阈值以百分数填写。Shell 对应选项为 `--peer-threshold`、`--history-threshold`、`--min-peers`、`--method` 和 `--no-spikes`。同一指标触发多条规则只计一次异常。相对性能异常用于排查，不能据此认定硬件故障，也不直接改变验收结论。
+
+**按编号复测**　将以下内容单独保存为 `retest.yaml`，先执行 `./ascend-bench run retest.yaml --dry-run`。Shell 中相对路径从该 YAML 所在目录起算。Web 只接受当前服务已有的 `web-...` 任务编号，关闭跟随选卡后使用。省略 `ids` 可选择全部可复测项。
+
+```yaml
+retest:
+  source: results/batch-20260101-120000-000000
+  ids: [1, 2]
+```
 
 ## 获取源码
 
@@ -174,7 +240,13 @@ settings:
 2. 可选硬件规格与报告模板。新建规格在「设备与环境 → 硬件与组网 → 新建指标基线」。工作簿及映射在「手动验收与模板管理」中保存。未指定模板仍会生成标准 Excel 和 HTML。
 3. 点击「保存并查看覆盖率」。保存时固定方案、卡号、验收线和所选报告模板的副本。查看覆盖率只读取数据。下次从「继续上次的工作」进入，或在项目列表切换。项目设置中改名另存，删除项目保留历史结果。
 4. 查看已覆盖数量、缺失档位、采样进度以及历史来源的采用或排除原因。已有数据齐全时直接生成报告，不占卡。有缺口时核对计划并确认授权后补测，也可改为全部重测。
-5. 无需打流时直接在项目页面下载。实际运行后在「任务与报告」查看结果和验收文件。自定义映射生成 `project.xlsx`，银河 PR 自动识别生成 `galaxy.xlsx`。回填只写副本，默认只填空白格。覆盖率表示样本完整度，性能达标需另看验收线和报告。
+5. 无需打流时直接在项目页面下载。实际运行后在「任务与报告」查看结果和验收文件。自定义映射生成 `project.xlsx`，银河 PR 自动识别生成 `galaxy.xlsx`。回填只写副本，默认只填空白格。在「未达标」和「缺样」之间切换，查看对应卡号、档位和偏差。
+
+**数据覆盖率** = 采齐的指标数 ÷ 方案指标总数。**验收达标率** = 达标数 ÷（达标数 + 未达标数）。采齐但未设置有效验收线的指标只计入覆盖率。没有可判定项时达标率显示为「—」。多个任务按指标数汇总，先合计分子和分母，再计算百分比。
+
+例如下图计划验收 8 项，采齐 7 项，其中 4 项达标、3 项未达标，另有 1 项缺样。覆盖率为 7/8 = 87.5%，达标率为 4/7 = 57.14%。使用 `./ascend-bench accept 方案.yaml --history 结果目录` 可按同一口径离线汇总。Excel 的「验收概览」、HTML 和 `acceptance.json` 的 `rates` 字段均包含这两项比率。
+
+![模拟项目的覆盖率和达标率，展开未达标档位查看偏差](docs/acceptance-v32.png)
 
 ![模拟四卡 H2D 验收，96 项已覆盖，4 个缺失指标合并为一个完整补测任务](docs/project-missing.png)
 
@@ -714,7 +786,7 @@ tests:
 ./ascend-bench run single.yaml --output results
 ```
 
-- 顶层支持 name、settings、profile 和 tests 或 scenario，tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
+- 顶层支持 name、settings、profile、health 和 tests 或 scenario。独立复测文件使用 [retest 配置](#在-yaml-中设置判定规则)。tests 为 1–256 个任务的列表。配置最大 256 KiB，拒绝重复键、未知字段、锚点、别名和可执行对象标签。整份配置先生成计划，再执行。运行时工具及设备状态仍需逐项核实。
 - settings 可设 devices、cards、count、pool、strategy、edition、execution、concurrency、repeat、warmup、timeout、wait。任务内同名项覆盖全局参数。cards 是设备编号范围上限，默认 16。仅适用于 devices 的任务可以用命令行 --devices 覆盖所有选卡设置。批次含 p2p 或 hccl 时不能使用该覆盖选项。
 - h2d 和 d2h 支持 devices、backend、metric、size，flops 使用 devices、precision。p2p 需明确 pair，matrix 需至少两个设备，二者均支持 backend、metric、size。hccl 支持 ranks、devices、hosts、nic、mode、op、size、dtype、iters、warmup_iters。HCCL 大小用单档或范围，例如 "1KB:1GB"。各字段选项和单项命令一致。
 - 未指定 count 时，批次的 devices: auto 为普通测试选编号最小的一张健康空闲卡，matrix 的 devices: auto 和 p2p 的 pair: auto 选前两张。计划生成后不自动换卡。p2p 和 hccl 忽略全局 devices，前者按 pair 选卡，后者在 2/4/8 卡时要求任务内指定 devices，16/32 卡使用完整节点。
@@ -876,6 +948,7 @@ npm install --no-save --package-lock=false playwright
 npx playwright install chromium
 BENCH_PYTHON=python3 node ci/web_smoke.cjs
 BENCH_PYTHON=python3 node ci/web31.cjs
+BENCH_PYTHON=python3 node ci/web32.cjs
 ```
 
 ## 打包与分发
@@ -885,14 +958,14 @@ BENCH_PYTHON=python3 node ci/web31.cjs
 ```bash
 python3 -m pip install -r requirements.txt
 bash package.sh
-ls dist/Ascend-Bench-v3.1.0.zip*
+ls dist/Ascend-Bench-v3.2.0.zip*
 ```
 
 将 ZIP 和同目录的 .zip.sha256 文件一起复制到目标 Linux 主机的空目录，切换到该目录后执行以下命令。
 
 ```bash
-sha256sum -c Ascend-Bench-v3.1.0.zip.sha256
-unzip Ascend-Bench-v3.1.0.zip
+sha256sum -c Ascend-Bench-v3.2.0.zip.sha256
+unzip Ascend-Bench-v3.2.0.zip
 cd ascend-bench
 chmod +x ascend-bench
 ./ascend-bench scene health --devices 0 --dry-run

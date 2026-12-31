@@ -87,6 +87,60 @@ def index(records, tools=None):
     return data,sources
 
 
+def rate_summary(targets, values, profile=None, *, details=None):
+    """Count each planned metric once. Without a suite, use the observed keys.
+
+    targets maps an eight-field key to (repeat, target, unit). values contains
+    successful raw samples. Optionally populate details for the UI and exports.
+    """
+    passed=failed=missing=unrated=0
+    for key in targets or values:
+        repeat,limit,unit=targets.get(key,(1,None,None))
+        samples=values.get(key,[])
+        avg=mean(samples) if samples else None
+        source='手工' if unit else '仅采集'
+        if unit and unit!=key[7]:
+            limit,source=None,'仅采集'
+        elif not unit and profile:
+            k,b,m,g,_,z,item,u=key
+            limit,source=hardware.match(profile,k,b,m,g,z,item,u)
+        attainment=None
+        if len(samples)<repeat:
+            missing+=1
+            verdict='缺样'
+        elif limit is None:
+            unrated+=1
+            verdict=source
+        else:
+            lower=key[7] in ('ns','us')
+            attainment=100*(limit/avg if lower else avg/limit)
+            if (avg<=limit if lower else avg>=limit):
+                passed+=1
+                verdict='达标'
+            else:
+                failed+=1
+                verdict='未达标'
+        if details is not None:
+            details[key]=dict(have=len(samples),required=repeat,mean=avg,limit=limit,
+                              attainment=attainment,verdict=verdict,source=source)
+    rated=passed+failed
+    covered=rated+unrated
+    total=covered+missing
+    return dict(total=total,covered=covered,missing=missing,passed=passed,failed=failed,unrated=unrated,
+                rate=round(100*passed/rated,2) if rated else None,
+                coverage=round(100*covered/total,2) if total else None)
+
+
+def rate_text(rates):
+    def pct(key):
+        return '—' if rates[key] is None else f'{rates[key]:g}%'
+    covered=f"（{rates['covered']}/{rates['total']}）" if rates['total'] else ''
+    rated=rates['passed']+rates['failed']
+    ratio=f"（{rates['passed']}/{rated}）" if rated else ''
+    return (f"覆盖率 {pct('coverage')}{covered} · 达标率 {pct('rate')}{ratio} · "
+            f"达标 {rates['passed']} · 未达标 {rates['failed']} · 未设有效验收线 {rates['unrated']} · 缺样 {rates['missing']}")
+
+
 def points(job,scope=None):
     k,b,m,g,z=job[:5]
     def key(d,size,item,unit):
@@ -288,8 +342,10 @@ def prepare(cfg,records,action,app,template='',overwrite=False,pair='',library='
     missing=sum(len(data.get(k,[]))<v[0] for k,v in targets.items())
     # Copied global device lists must not become YAML anchors in the execution plan.
     todo=dict(name='性能验收',tests=json.loads(json.dumps(pending))) if pending else None
-    if todo and cfg.get('profile'):
-        todo['profile']=cfg['profile']
+    if todo:
+        for field in ('profile','health'):
+            if field in cfg:
+                todo[field]=cfg[field]
     context=dict(action=action,records=records,automatic=[list(k) for k in sorted(automatic)],
                  forced=[list(k) for k in sorted(automatic & required)],targets=[[list(k),v] for k,v in targets.items()],
                  target_tools=[tools[k] for k in targets],
@@ -336,28 +392,20 @@ def write(context,out,new=None):
         policy={'commercial':'商用版','enhanced':'增强版'}.get(r.get('edition'),'未记录') if programs else '—'
         trace.append([i,r['host'],r['path'],insights.tool_names(programs),policy,len(r['samples']),r['failed']])
     accepted={}
-    for key in sorted(targets or data):
-        repeat,limit,unit=targets.get(key,(1,None,None))
-        values=data.get(key,[])
-        avg=mean(values) if values else None
-        source='手工' if unit else '仅采集'
-        if unit and unit!=key[7]:
-            limit,source=None,'仅采集'
-        if not unit and profile:
-            k,b,m,g,d,z,item,u=key
-            limit,source=hardware.match(profile,k,b,m,g,z,item,u)
-        rate=None
-        verdict=source
-        if len(values)<repeat:
-            gaps.append([*key,repeat,len(values),repeat-len(values)])
-            verdict='缺样'
+    assessed={}
+    rates=rate_summary(targets,data,profile,details=assessed)
+    for key,point in sorted(assessed.items()):
+        have,repeat=point['have'],point['required']
+        if have<repeat:
+            gaps.append([*key,repeat,have,repeat-have])
         else:
-            accepted[key]=avg
-            if limit:
-                rate=100*(limit/avg if key[7] in ('ns','us') else avg/limit)
-                verdict='达标' if rate>=100 else '未达标'
-        table.append([*key,len(values),avg,limit,rate,verdict,','.join(sources[key]),source,dispatch.method(key[0],key[3])])
-    tables={'性能验收':table,'缺失项':gaps,'数据来源':trace}
+            accepted[key]=point['mean']
+        table.append([*key,have,point['mean'],point['limit'],point['attainment'],point['verdict'],
+                      ','.join(sources[key]),point['source'],dispatch.method(key[0],key[3])])
+    overview=[['计划项','已覆盖','覆盖率(%)','达标','未达标','未设有效验收线','缺样','达标率(%)'],
+              [rates[k] if rates[k] is not None else '—' for k in
+               ('total','covered','coverage','passed','failed','unrated','missing','rate')]]
+    tables={'验收概览':overview,'性能验收':table,'缺失项':gaps,'数据来源':trace}
     details=[[i,*row] for i,rec in enumerate(records,1) for row in rec.get('waves',[])
              if not targets or any((*row[1:5],d,str(row[5]),*row[6:8]) in targets for d in dispatch.members(row[4]))]
     if details:
@@ -383,7 +431,7 @@ def write(context,out,new=None):
         if context.get('library'):
             tables['报告模板']=[['模板名称','文件','自定义映射数'],[context['library'],filename,len(context.get('rules') or [])]]
         tables['回填记录']=log
-    summary=f'共 {len(table)-1} 组 · 达标 {sum(r[12]=="达标" for r in table[1:])} · 未达标 {sum(r[12]=="未达标" for r in table[1:])} · 缺样 {len(gaps)-1}'
+    summary=rate_text(rates)
     if '回填记录' in tables:
         summary+=f' · 原表写入 {sum(r[-1] in ("写入","新增明细") for r in log)} 格'
     title='性能验收报告'
@@ -395,7 +443,7 @@ def write(context,out,new=None):
     book=Workbook()
     book.remove(book.active)
     html=['<!doctype html><meta charset="utf-8"><title>'+title+'</title><style>body{margin:4%;font:15px system-ui;color:#193750}table{border-collapse:collapse;white-space:nowrap}td,th{padding:8px}th{background:#17354d;color:white;position:sticky;top:0}tr:nth-child(even){background:#edf5f7}.scroll{overflow:auto;max-height:65vh}</style>',
-          '<h1>'+title+'</h1><p>'+summary+'</p><p>串行、原生多卡和多进程分别统计。仅统计选定来源的成功样本，按样本等权平均。缺样不回填，未匹配验收线的项目仅采集。</p>']
+          '<h1>'+title+'</h1><p>'+summary+'</p><p>覆盖率按采齐样本的指标数除以计划指标数计算。达标率仅统计已采齐且有有效验收线的指标，无可判定项时显示 —。按设备或卡对、档位和实测方式分组，成功样本等权平均。缺样不回填。</p>']
     if profile:
         html.append('<p>'+escape(hardware.summary(profile))+'</p>')
         hardware.sheets(book,profile)
@@ -412,7 +460,7 @@ def write(context,out,new=None):
         html.append('<h2>'+name+'</h2>'+insights.table(rows[0],rows[1:]))
     book.save(out/'acceptance.xlsx')
     (out/'report.html').write_text(''.join(html),encoding='utf8')
-    result=dict(summary=summary,action=context['action'],tables=tables,config=cfg)
+    result=dict(summary=summary,rates=rates,action=context['action'],tables=tables,config=cfg)
     if project:
         result['project']=project
     runner.save(out/'acceptance.json',result)
@@ -460,6 +508,9 @@ def cli(argv,app):
     if args.profile and not cfg:
         ctx['config']=dict(profile=hardware.load(args.profile))
     print(note)
+    if args.dry_run and args.action!='test':
+        targets={tuple(k):spec for k,spec in ctx['targets']}
+        print(rate_text(rate_summary(targets,index(ctx['records'])[0],(ctx['config'] or {}).get('profile'))))
     if not todo:
         if not args.dry_run:
             write(ctx,folder(args.output))

@@ -14,6 +14,8 @@ test_hccl.py test_insights.py test_offline.py test_runner.py
 README.md ci/check.yml ci/web_fixture.py ci/web_smoke.cjs docs/workbench.png docs/project-missing.png docs/run-result.png docs/suite-v3.png requirements.txt topology.example.json package.sh""".split()
 files += ['selection.py','scenarios.py','ci/web31.cjs','docs/scenes-v31.png','docs/commercial-v31.png','docs/picker-v31.png']
 files += sorted(str(p) for p in Path('.').glob('test_*31.py'))
+files += ['health.py','checkup.py','ci/web32.cjs','docs/health-v32.png','docs/acceptance-v32.png']
+files += sorted(str(p) for p in Path('.').glob('test_*32.py'))
 files += sorted(str(p) for p in Path("web").iterdir() if p.suffix in (".html",".css",".js"))
 files += sorted(str(p) for p in Path("templates").rglob("*.yaml"))
 out = Path(f"dist/Ascend-Bench-v{VERSION}.zip")

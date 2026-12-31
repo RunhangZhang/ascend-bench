@@ -21,7 +21,8 @@ window.Projects = (() => {
   if(seq!==recentRevision)return;
   const scan=item&&item.name===lastScan?.name&&item.updated===lastScan.updated?lastScan:null;
   const progress=scan?('上次核对 '+scan.covered+' / '+scan.total):item?(item.tasks+' 个测试任务'):'创建第一个项目';
-  const state=draft?'草稿待保存':scan?(scan.missing?'缺 '+scan.missing+' 项':'数据齐全'):item?'已保存配置':'可复用历史';
+  const state=draft?'草稿待保存':scan?(scan.missing?'缺 '+scan.missing+' 项':
+    scan.rates.rate==null?'无可判定项':'达标率 '+scan.rates.rate+'%'):item?'已保存配置':'可复用历史';
   $('recentProject').innerHTML=`<div class="record">
    <div><span class="symbol" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 4h4v4H3zM3 10h4v4H3zM3 16h4v4H3zM10 6h11M10 12h11M10 18h11"/></svg></span>
     <div><b>${esc(item?.name||'项目验收')}</b><small>${item?'项目验收 · '+item.devices.length+' 卡':'关联方案与历史数据'}</small></div></div>
@@ -76,8 +77,8 @@ window.Projects = (() => {
    if(seq!==revision)return;
    if(project.updated!==result.updated)throw Error('项目已发生变化，请刷新后重试。');
    if(!full){
-    const {name,updated,covered,total,missing}=result;
-    lastScan={name,updated,covered,total,missing};
+    const {name,updated,covered,total,missing,rates}=result;
+    lastScan={name,updated,covered,total,missing,rates};
    }
    report=result;
    dashboard(result,full);
@@ -96,12 +97,21 @@ window.Projects = (() => {
   if(!item)return metric;
   return [kind,backend!=='default'&&backend.toUpperCase(),kind==='HCCL'&&op,item].filter(Boolean).join(' ');
  }
- function gaps(rows){
+ function failedValues(g){
+  const num=value=>Number(value.toPrecision(6));
+  const pct=Math.abs(g.deviation);
+  const deviation=pct<.01?'不足 0.01':String(Number(pct.toFixed(2)));
+  const lower=['ns','us'].includes(g.unit);
+  return `<td>${num(g.mean)} / ${num(g.limit)}<small>${esc(g.unit)} · ${esc(g.source)}</small>
+    <strong class="pj-bad">${lower?'超出上限':'低于下限'} ${deviation}%</strong></td>`;
+ }
+ function issues(rows,failed){
+  const title=failed?'未达标':'缺失';
   $('pjGaps').innerHTML=`<div class="row pj-filter" ${rows.length<=8?'hidden':''}>
-    <input id="pjFind" type="search" aria-label="筛选缺失项" placeholder="筛选缺失项 · 指标、设备或档位">
+    <input id="pjFind" type="search" aria-label="筛选${title}项" placeholder="筛选${title}项 · 指标、设备或档位">
     <small id="pjMatch"></small></div>
-   <div class="pj-scroll" tabindex="0" role="region" aria-label="缺失指标明细">
-    <table><thead><tr><th>缺失指标</th><th>设备 / 卡组</th><th>档位</th><th>采样进度</th></tr></thead>
+   <div class="pj-scroll" tabindex="0" role="region" aria-label="${title}指标明细">
+    <table class="${failed?'pj-failed':''}"><thead><tr><th>${title}指标</th><th>设备 / 卡组</th><th>档位</th><th>${failed?'实测均值 / 验收线':'采样进度'}</th></tr></thead>
     <tbody id="pjRows"></tbody></table>
     <button id="pjMore" class="link">显示更多</button>
    </div>`;
@@ -126,7 +136,7 @@ window.Projects = (() => {
     const chunk=matched.slice(cursor,cursor+100);
     $('pjRows').insertAdjacentHTML('beforeend',chunk.map(({g,label,size,group})=>
      `<tr><td>${esc(label)}</td><td>${esc(g.device)}${g.device===g.group?'':'<small>'+esc(group)+'</small>'}</td>
-      <td>${esc(size)}</td><td><span class="tag pj-warn">${g.have} / ${g.required}</span></td></tr>`).join(''));
+      <td>${esc(size)}</td>${failed?failedValues(g):'<td><span class="tag pj-warn">'+g.have+' / '+g.required+'</span></td>'}</tr>`).join(''));
     cursor+=chunk.length;
     $('pjMore').hidden=cursor===matched.length;
    }
@@ -137,23 +147,38 @@ window.Projects = (() => {
   render();
  }
  function dashboard(c,full){
-  const {plan,missing,total,covered,sources,pending}=c;
+  const {plan,missing,total,covered,sources,pending,rates}=c;
+  const rated=rates.passed+rates.failed;
+  const percent=value=>value==null?'—':value+'%';
   const used=sources.filter(r=>r.used).length;
   const partial=used>0;
   const label=full?'全部重测':!plan?'生成验收报告':partial?'补测缺失项':'开始验收';
   const title=plan?(partial?'补测 ':'执行 ')+pending+' 个任务':'生成 Excel 与 HTML';
   const grouped=c.gaps.some(g=>/^(native|parallel):/.test(g.group));
   const ladder=c.gaps.some(g=>g.metric.includes(' · acl · '));
-  const message=full?'本次不合并历史，保留原始数据。':!plan?'复用已有样本，无需占用设备。数据齐全不代表各项性能达标。':
+  const message=full?'本次不合并历史，保留原始数据。':!plan?'复用已有样本，无需占用设备。':
    partial?'按原方案补足样本。'+(grouped?'为保持并发条件，将重新调度整个卡组。':'')+(ladder?'ACL 自动阶梯会重测整个档位序列。':''):
    '按项目固定的设备和采样计划执行，完成后生成验收报告。';
   $('pjMain').innerHTML=`<div class="dash">
    <div class="panel pj-card">
     <div class="row"><h2>${esc(project.tasks)} 个测试任务 · ${c.devices.length} 卡</h2><span class="tag">${full?'仅本轮数据':project.auto?'自动匹配历史':'指定历史来源'}</span></div>
     <div class="sub pj-info">${esc(project.profile||'沿用方案验收线')}　·　${esc(project.library||'标准验收报告')}</div>
-    <div><div class="row"><span class="pj-big">${covered} / ${total} <small>项已覆盖</small></span>
-     <button id="pjSourcesBtn" class="link">查看数据来源 →</button></div>
-     <progress aria-label="验收覆盖率" value="${covered}" max="${total||1}"></progress></div>
+    <div class="pj-rates" id="pjRates">
+     <div><small>数据覆盖率</small><div class="pj-big">${percent(rates.coverage)}</div>
+      <small>${covered} / ${total} 项已采齐</small>
+      <progress aria-label="验收覆盖率" value="${covered}" max="${total||1}"></progress></div>
+     <div class="${rates.failed?'pj-bad':''}"><small>验收达标率</small><div class="pj-big">${percent(rates.rate)}</div>
+      <small>${rated?rates.passed+' / '+rated+' 项达标':'暂无可判定项'}</small>
+      <progress aria-label="验收达标率" value="${rates.passed}" max="${rated||1}" ${rated?'':'hidden'}></progress></div>
+    </div>
+    <div class="pj-counts"><b>达标 ${rates.passed}</b>
+     <b class="${rates.failed?'pj-bad':''}">未达标 ${rates.failed}</b>
+     <span>无有效验收线 ${rates.unrated}</span><span>缺样 ${missing}</span></div>
+    <p>达标率只统计样本采齐且有有效验收线的指标。${rates.failed&&missing?'补测缺失项仅补足样本。':''}</p>
+    <div class="row pj-jumps">
+     <div class="switch" ${rates.failed&&missing?'':'hidden'}>
+      <button id="pjViewFailed">未达标 ${rates.failed}</button><button id="pjViewMissing">缺样 ${missing}</button>
+     </div><button id="pjSourcesBtn" class="link">查看数据来源 →</button></div>
     <div id="pjGaps"></div>
     <details id="pjSources"><summary>采用 ${used} 个来源，排除 ${sources.length-used} 个</summary>
      <div class="pj-list">${sources.map(r=>`<p><b>${r.used?'采用':'排除'}</b> ${esc(r.path)}<small>${esc(r.reason)}</small></p>`).join('')||'<p>尚未使用历史样本。</p>'}</div>
@@ -161,7 +186,7 @@ window.Projects = (() => {
     <details><summary>已保存的方案与卡号</summary><pre>${esc(project.yaml)}</pre></details>
    </div>
    <aside class="panel pj-card pj-plan">
-    <div class="row"><h2>${full?'全部重测':plan?'建议执行':'验收报告'}</h2><span class="tag ${missing?'pj-warn':''}">${missing?'缺 '+missing+' 项':'数据齐全'}</span></div>
+    <div class="row"><h2>${full?'全部重测':plan?'建议执行':'验收报告'}</h2><span class="tag ${missing||rates.failed?'pj-warn':''}">${missing?'缺 '+missing+' 项':rates.failed?rates.failed+' 项未达标':'数据齐全'}</span></div>
     <div class="pj-big">${title}</div><p>${message}</p>
     ${plan?`<div class="row"><span class="sub">本次卡号</span><b>${esc(plan.devices.join(', '))}</b></div>
      <details><summary>查看命令 · ${plan.total} 个正式计划</summary><pre>${esc(plan.commands)}</pre></details>`:''}
@@ -174,7 +199,17 @@ window.Projects = (() => {
      ${full||used?`<button class="link" id="pjFull">${full?'返回自动补测':'改为全部重测'}</button>`:''}
     </div>
    </aside></div>`;
-  if(c.gaps.length)gaps(c.gaps);
+  function showIssues(failed){
+   for(const id of ['pjViewFailed','pjViewMissing']){
+    const selected=(id==='pjViewFailed')===failed;
+    $(id).classList.toggle('selected',selected);
+    $(id).setAttribute('aria-pressed',String(selected));
+   }
+   issues(failed?c.failures:c.gaps,failed);
+  }
+  $('pjViewFailed').onclick=()=>showIssues(true);
+  $('pjViewMissing').onclick=()=>showIssues(false);
+  if(rates.failed||missing)showIssues(!!rates.failed);
   else $('pjGaps').hidden=true;
   $('pjSourcesBtn').onclick=()=>{
    $('pjSources').open=true;

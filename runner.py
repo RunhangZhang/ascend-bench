@@ -59,7 +59,13 @@ def build_jobs(a,plan):
         if len(set(cards))!=len(cards) or len(cards)<2: raise ValueError('至少两个不同设备')
         from argparse import Namespace
         jobs=[]
-        for pair in permutations(cards,2):
+        pairs=getattr(a,'pairs',None)
+        if pairs is not None:
+            # Only explicitly enumerated, disjoint directed links from a single wave.
+            members=[card for pair in pairs for card in pair.split(',')]
+            if len(members)!=len(cards) or set(members)!=set(cards):
+                raise ValueError('复测卡对必须与指定设备完全一致且不共享卡')
+        for pair in ([p.split(',') for p in pairs] if pairs else permutations(cards,2)):
             jobs.extend(plan(Namespace(**{**vars(a),'kind':'p2p','pair':','.join(pair)})))
     else: jobs=plan(a)
     return jobs

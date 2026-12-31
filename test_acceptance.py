@@ -64,7 +64,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn([2,150], [r[8:10] for r in tables['性能验收'][1:]])
         self.assertEqual(tables['数据来源'][-1][-1],1)
         self.assertTrue((out/'report.html').is_file())
-        self.assertEqual(openpyxl.load_workbook(out/'acceptance.xlsx').sheetnames,['性能验收','缺失项','数据来源'])
+        self.assertEqual(openpyxl.load_workbook(out/'acceptance.xlsx').sheetnames,['验收概览','性能验收','缺失项','数据来源'])
 
     def test_missing(self):
         records=ac.collect([self.p])

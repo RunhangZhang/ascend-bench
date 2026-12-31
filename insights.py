@@ -81,7 +81,10 @@ def load(path,rows=None):
     meta={'主机':task.get('host','未记录'),'CANN 路径':env.strip().splitlines()[-1] if env else '未记录',
           '预热':args.get('warmup','未知'),'轮次':args.get('repeat','未知')}
     v=re.search(r'npu-smi\s+(\S+)',env)
-    if args.get('kind')=='hccl': meta['通信配置']=str(args.get('hosts'))+' / '+str(args.get('nic'))
+    if args.get('kind')=='hccl':
+        meta['通信配置']=str(args.get('hosts'))+' / '+str(args.get('nic'))
+        meta['MPI 路径']=args.get('mpi_home')
+        meta['HCCL 测试路径']=args.get('hccl_dir')
     if v: meta['npu-smi']=v[1]
     times=windows(p)
     meta['执行策略']=args.get('execution','旧版串行 / 原生')
@@ -91,7 +94,13 @@ def load(path,rows=None):
         meta['测试工具']=tool_names(tools)
         if tools:
             meta['DMI 策略']={'commercial':'商用版','enhanced':'增强版'}.get(args.get('edition'),'未记录')
-    return dict(name=p.stem,meta=meta,tools=tools,rows=rows,times=times,total=len(plan)*args.get('repeat',1) or None)
+    identity=task.get('cann') or {}
+    if identity.get('path'):
+        meta['CANN 路径']=identity['path']
+    meta['CANN 版本']=identity.get('version') or '未记录'
+    return dict(name=p.stem,meta=meta,tools=tools,rows=rows,times=times,
+                plan_length=len(plan),topology=args.get('topology') or {},
+                total=len(plan)*args.get('repeat',1) or None)
 
 def aggregate(data):
     groups=defaultdict(list)
@@ -110,6 +119,44 @@ def counts(data):
     done={r[0] for r in data['rows']}
     bad={r[0] for r in data['rows'] if r[11]!='PASS'}
     return len(done)-len(bad),len(bad),max(0,data['total']-len(done)) if data['total'] else '未知'
+
+def comparable(new, old):
+    """Automatic history comparisons require complete matching samples and known metadata."""
+    meta = new['meta']
+    if any(meta.get(k) in (None,'','未记录','未知','None')
+           for k in ('主机','CANN 路径','CANN 版本','预热','轮次')):
+        return False
+    fields = ('主机','CANN 路径','CANN 版本','通信配置','MPI 路径','HCCL 测试路径','npu-smi','预热','轮次')
+    if '通信配置' in meta and not (meta.get('MPI 路径') and meta.get('HCCL 测试路径')):
+        return False
+    if any(meta.get(k)!=old['meta'].get(k) for k in fields):
+        return False
+    if new['tools'] != old['tools'] or '未记录' in new['tools'].values():
+        return False
+    # Older completed Web tasks may lack plan.json. Their measured keys and
+    # repeated samples still need to cover the entire current comparison.
+    if new['topology'] != old['topology'] or counts(old)[1:] not in ((0,0),(0,'未知')):
+        return False
+    keys = aggregate(new)[0]
+    previous = aggregate(old)[0]
+    return (bool(keys) and keys.keys() == previous.keys() and
+            all(len(samples) >= meta['轮次'] for samples in previous.values()))
+
+
+def historical_match(index, name, current, candidates):
+    """Resolve duplicate conditions by task name and position, never by first hit."""
+    matches = []
+    for number, title, data in candidates:
+        if not data or not comparable(current, data):
+            continue
+        if name == title and index == number:
+            return number, data
+        matches.append((number, title, data))
+    preferred = [m for m in matches if m[1] == name] or matches
+    if len(preferred) == 1:
+        return preferred[0][0], preferred[0][2]
+    return None
+
 
 def compare(old,new,limit):
     a,ea=aggregate(old); b,eb=aggregate(new)
@@ -190,6 +237,8 @@ def page(out,data,base=None,limit=5,method='mad'):
         with (out/'comparison.csv').open('w',encoding='utf-8-sig',newline='') as f:
             csv.writer(f).writerows([headers]+diff)
     html.append('<div class="cards">'+''.join(f'<article>{k}<strong>{v}</strong></article>' for k,v in cards)+'</div>')
+    if not comparison and (out/'health.html').is_file():
+        html.append('<p><a href="health.html">打开性能体检报告与异常明细 ↗</a></p>')
     html.append('<h2>运行条件</h2>')
     sets=[base,data] if comparison else [data]
     fields=['主机','CANN 路径','npu-smi','测试工具','DMI 策略','执行策略','实测方式','预热','轮次']

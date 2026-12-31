@@ -1,4 +1,4 @@
-"""Read-only Web job catalogue, drill-down and like-for-like historical comparisons."""
+"""Web job catalogue, drill-down and like-for-like historical comparisons."""
 from collections import Counter
 from itertools import islice
 import math
@@ -70,44 +70,29 @@ def _read(batch, task):
     if not _regular(folder/'rows.json'):
         return None
     data = insights.load(folder)
-    identity = _json(folder/'task.json', {}).get('cann') or {}
-    if identity.get('path'):
-        data['meta']['CANN 路径'] = identity['path']
-    data['meta']['CANN 版本'] = identity.get('version') or '未记录'
     data['folder'] = folder
     return data
 
 
 def _baseline(root, folder, task, data):
     """Bound automatic matching. Manual comparison remains available for older reports."""
-    if (not data['rows'] or data['meta'].get('主机') in (None, '', '未记录', '未知')
-            or data['meta'].get('CANN 路径') in (None, '', '未记录', 'None')):
+    import hardware
+    if not data['rows'] or data['meta'].get('CANN 版本') in (None, '', '未记录'):
         return None
-    # The 8-field key includes actual mode/device group, direction, measurement and unit.
-    keys = set(insights.aggregate(data)[0])
-    if not keys:
-        return None
+    groups = hardware.groups(_json(_batch(folder)/'config.json', {}).get('profile') or {})
     for other in islice((p for p in _paths(root) if p.name < folder.name), 20):
         try:
             batch = _batch(other)
             if not batch or _json(other/'exit.json', {}).get('rc', 0) != 0:
                 continue
             state = insights.read(batch/'batch.json')
-            if state['status'] != 'PASS':
+            if state['status'] != 'PASS' or groups != hardware.groups(_json(batch/'config.json', {}).get('profile') or {}):
                 continue
-            for i, old in enumerate(state['tasks']):
-                if old.get('status') != 'PASS' or any(old[k] != task[k] for k in ('type', 'devices')):
-                    continue
-                baseline = _read(batch, old)
-                if not baseline or insights.counts(baseline)[1:] not in ((0, 0), (0, '未知')):
-                    continue
-                if baseline['tools'] != data['tools'] or '未记录' in data['tools'].values():
-                    continue
-                if any(baseline['meta'].get(k) != data['meta'].get(k)
-                       for k in ('主机', 'CANN 路径', 'CANN 版本', '通信配置', 'npu-smi', '预热', '轮次')):
-                    continue
-                if keys == set(insights.aggregate(baseline)[0]):
-                    return other, i, baseline
+            candidates = ((i, old.get('name'), _read(batch, old)) for i, old in enumerate(state['tasks'], 1)
+                          if old.get('status') == 'PASS' and old['devices'] == task['devices'])
+            match = insights.historical_match(task.get('id'), task.get('name'), data, candidates)
+            if match:
+                return other, match[0]-1, match[1]
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
             # An incomplete older record cannot prevent viewing the current one.
             continue
@@ -182,6 +167,29 @@ def handle(app, data):
                 continue
         return rows
     folder = _folder(app.root, data.get('id'))
+    if action in ('health','retest'):
+        import batch as suites_batch
+        import checkup
+        current=app.status()
+        if current.get('id')==folder.name and current.get('active'):
+            raise ValueError('请等待本批次结束后再体检')
+        path=_batch(folder)
+        if not path:
+            raise ValueError('未生成批次，暂无可分析的结果')
+        analysis=checkup.inspect(path)
+        report=analysis[0]
+        if action=='retest':
+            if not isinstance(data.get('signature'),str) or not data.get('ids'):
+                raise ValueError('请在体检报告中选择异常项')
+            cfg,note=checkup.recipe(analysis,data['ids'],data['signature'])
+            return dict(yaml=suites_batch.dump_config(cfg),note=note)
+        with app.lock:
+            saved=_json(path/'health.json',{})
+            if saved.get('signature')!=report['signature'] or not _regular(path/'health.html'):
+                checkup.save(path,report)
+        report.pop('metrics',None)
+        report['files']=[str((path/f).relative_to(app.root)) for f in checkup.FILES if _regular(path/f)]
+        return report
     if action == 'reuse':
         file = folder/'suite.yaml'
         if not _regular(file) or file.stat().st_size > 262144:

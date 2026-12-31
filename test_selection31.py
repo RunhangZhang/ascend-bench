@@ -126,7 +126,7 @@ class Selection(unittest.TestCase):
                   strategy='first',edition='commercial')
         raw=suites.export(dict(name='test',tests=[task]))
         self.assertEqual(suites.read(raw)['tests'],[task])
-        for removed in (4,6):
+        for removed in (1,5,7):
             book=openpyxl.load_workbook(io.BytesIO(raw))
             book.active.delete_cols(len(suites.KEYS)-removed+1,removed)
             out=io.BytesIO()

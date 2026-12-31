@@ -29,7 +29,7 @@ FIELDS = {
     'd2h': {'backend', 'metric', 'devices', 'size'},
     'flops': {'devices', 'precision'},
     'p2p': {'pair', 'backend', 'metric', 'size'},
-    'matrix': {'devices', 'backend', 'metric', 'size'},
+    'matrix': {'devices', 'backend', 'metric', 'size', 'pairs'},
     'hccl': {'devices', 'dtype', 'iters', 'warmup_iters', 'op', 'mode', 'hosts', 'nic', 'ranks', 'size'},
 }
 
@@ -91,6 +91,14 @@ def label(text):
 
 
 def option(key, value):
+    if key=='pairs':
+        if isinstance(value,str):
+            value=value.split(';')
+        if not isinstance(value,list) or not 1<=len(value)<=256 or any(
+                not isinstance(pair,str) or not re.fullmatch(r'(?:0|[1-9]\d*),(?:0|[1-9]\d*)',pair)
+                for pair in value):
+            raise ValueError('矩阵复测 pairs 请指定有向卡对，如 ["8,9","10,11"]')
+        return value
     if key=='edition':
         if value not in environment.EDITIONS:
             raise ValueError('edition 需要 auto / commercial / enhanced')
@@ -121,7 +129,10 @@ def option(key, value):
 
 def normalize(config, args=None, *, allowed=None):
     """Expand a scene or freeze automatic selections before preview, storage or execution."""
-    check_fields(config, {'name','settings','tests','profile','scenario'})
+    check_fields(config, {'name','settings','tests','profile','scenario','health'})
+    if 'health' in config:
+        import health
+        health.options(config['health'])
     if 'profile' in config:
         hardware.check(config['profile'])
     settings=config.get('settings',{})
@@ -134,7 +145,7 @@ def normalize(config, args=None, *, allowed=None):
         option(key,value)
     picker=selection.Picker(allowed, getattr(args,'dry_run',True), config.get('profile'))
     if 'scenario' in config:
-        check_fields(config, {'scenario','name','settings','profile'})
+        check_fields(config, {'scenario','name','settings','profile','health'})
         name=config['scenario']
         spec=next((s for s in scenarios.catalog() if s['id']==name),None)
         if not spec:
@@ -148,7 +159,11 @@ def normalize(config, args=None, *, allowed=None):
                 opts.pop(key,None)
         elif selection.OPTIONS.intersection(opts):
             raise ValueError('固定卡号不能使用自动选卡参数')
-        return scenarios.expand(dict(config,settings=opts))
+        recipe={k:v for k,v in config.items() if k!='health'}
+        expanded=scenarios.expand(dict(recipe,settings=opts))
+        if 'health' in config:
+            expanded['health']=config['health']
+        return expanded
     tasks=suites.flatten(config)
     if not overrides and not any(t.get('devices')=='auto' or t.get('pair')=='auto'
                                  or selection.OPTIONS.intersection(t) for t in tasks):
@@ -162,6 +177,8 @@ def normalize(config, args=None, *, allowed=None):
         task.update(overrides)
         field='pair' if kind=='p2p' else 'devices'
         if task.get(field)=='auto':
+            if 'pairs' in task:
+                raise ValueError('复测卡对不能自动换卡')
             if kind=='hccl':
                 raise ValueError('HCCL 请指定物理卡号')
             opts={k:option(k,v) for k,v in task.items() if k in COMMON}
@@ -273,6 +290,10 @@ def summary(root, state):
                         [ok,bad,entry['planned']-ok-bad,entry['status'],entry['reason'],link,entry.get('actual','')])
     if state['tasks'] and all(row['status']=='PASS' for row in state['tasks']):
         state['status']='PASS'
+    if state['status']!='运行中':
+        import checkup
+        state['health']=checkup.generate(root)
+        links.insert(0,'<a href="health.html">性能体检与异常明细</a>')
     tables = {'批次汇总':overview,'性能分布':stats,'尖峰明细':events}
     tables.update(collective)
     config = insights.read(root/'config.json') if (root/'config.json').is_file() else None
@@ -314,6 +335,11 @@ def summary(root, state):
 
 def execute(args, app):
     source = dict(scenario=args.scenario,settings=args.options) if hasattr(args,'scenario') else load_config(args.config)
+    if isinstance(source,dict) and 'retest' in source:
+        import checkup
+        if any(getattr(args,k,None) is not None for k in (*selection.OPTIONS,'edition','devices','profile')):
+            raise ValueError('异常复测保留原设备、测试工具和验收线，不能覆盖')
+        source=checkup.from_yaml(source,args.config)
     cfg = normalize(hardware.attach(source,getattr(args,'profile',None)),args)
     if cfg.get('profile'):
         print(hardware.summary(cfg['profile']))
@@ -447,7 +473,7 @@ def cli(argv,app):
         if 'scenario' in cfg:
             cfg=normalize(cfg,argparse.Namespace(devices=a.devices or None,dry_run=True))
             a.devices=''
-        check_fields(cfg,{'name','settings','tests','profile'})
+        check_fields(cfg,{'name','settings','tests','profile','health'})
         ids=list(map(int,a.select.split(','))) if a.select else list(range(1,len(cfg['tests'])+1))
         cfg=suites.select(cfg,ids,a.devices)
         prepare(cfg,argparse.Namespace(devices=None,dry_run=True),app)

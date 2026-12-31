@@ -9,10 +9,10 @@ import hardware
 
 KEYS = ('name type devices pair backend metric size precision target unit warmup repeat '
         'ranks mode op dtype iters warmup_iters hosts nic cards timeout wait execution concurrency '
-        'edition count pool strategy').split()
+        'edition count pool strategy pairs').split()
 HEAD = ('任务 类型 设备组 卡对 方式 指标 数据量 精度 目标值 单位 预热 重复 '
         '卡数 模式 算子 数据类型 迭代 迭代预热 主机 网卡 设备上限 超时 等待 执行模式 并发上限 '
-        'DMI版本 选卡数量 选卡范围 选卡策略').split()
+        'DMI版本 选卡数量 选卡范围 选卡策略 有向卡对').split()
 RESULT = '实际设备 执行状态 最差组均值 达成率(%) 验收结论'.split()
 UNITS = ('ns','us','GB/s','TFLOPS','TOPS')
 
@@ -33,7 +33,7 @@ def validate(item):
 
 
 def flatten(cfg):
-    batch.check_fields(cfg,{'name','settings','tests','profile'})
+    batch.check_fields(cfg,{'name','settings','tests','profile','health'})
     batch.check_fields(cfg.get('settings',{}),batch.COMMON|{'devices'})
     if not isinstance(cfg.get('tests'),list) or not 1<=len(cfg['tests'])<=256:
         raise ValueError('需要 1 至 256 项任务')
@@ -49,7 +49,8 @@ def flatten(cfg):
 
 
 def values(task):
-    return [','.join(map(str,v)) if isinstance(v,list) else v for v in map(task.get,KEYS)]
+    return [(';' if k=='pairs' else ',').join(map(str,v)) if isinstance(v,list) else v
+            for k,v in zip(KEYS,map(task.get,KEYS))]
 
 
 def sheet(book,cfg,results=None):
@@ -108,7 +109,7 @@ def read(raw,profile_only=False):
             rows=ws.iter_rows(max_col=len(HEAD)+len(RESULT)+1)
             headers=[c.value for c in next(rows)]
             # V2.4 and V3.0 templates predate dispatch and automatic selection columns.
-            width=next((n for n in (len(HEAD),len(HEAD)-4,len(HEAD)-6)
+            width=next((n for n in (len(HEAD),len(HEAD)-1,len(HEAD)-5,len(HEAD)-7)
                         if headers[:n]==HEAD[:n] and headers[n] in (None,RESULT[0])),None)
             if width is None:
                 raise ValueError('表头不匹配，请使用导出的测试方案')
@@ -196,7 +197,8 @@ def select(cfg,indices,devices=''):
                 raise ValueError('整机 HCCL 不能替换设备组')
             task['pair' if task['type']=='p2p' else 'devices']=devices
         tests.append(task)
-    return dict(name=cfg.get('name','Ascend Bench'),tests=tests,**({'profile':cfg['profile']} if 'profile' in cfg else {}))
+    return dict(name=cfg.get('name','Ascend Bench'),tests=tests,
+                **{key:cfg[key] for key in ('profile','health') if key in cfg})
 
 
 def menu(app):

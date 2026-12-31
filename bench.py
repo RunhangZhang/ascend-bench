@@ -51,7 +51,7 @@ def choose(title,values,custom=False):
         print('请输入有效编号')
 
 def menu(a):
-    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告','场景一键测试'])]
+    stages=[('kind','测试类型',KINDS+['matrix','hccl','环境诊断 doctor','测试方案与表格验收','硬件与组网','硬件规格库','推荐参数测试','性能验收报告','场景一键测试','性能体检与异常复测'])]
     commercial=environment.resolve(a.edition)=='commercial'
     i=0
     while i<len(stages):
@@ -70,6 +70,13 @@ def menu(a):
             a.devices=None
             a.pair='2,3'
             stages=stages[:1]
+            if v=='性能体检与异常复测':
+                import checkup
+                try:
+                    checkup.menu(sys.modules[__name__],a.dry_run)
+                except (ValueError,OSError,ImportError) as ex:
+                    print('体检错误',ex)
+                continue
             if v=='场景一键测试':
                 import batch
                 try:
@@ -351,6 +358,9 @@ def parse(job,text):
 
 def report(out,rows,method='mad',source=None):
     import insights
+    if source is None and (out/'rows.json').is_file() and not (out.parent.parent/'batch.json').exists():
+        import checkup
+        checkup.generate(out)
     extra=insights.page(out,source or insights.load(out,rows),method=method)
     head=['序号','轮次','测试','方式','指标','设备组','设备或卡对','字节或精度','方向/项目','值','单位','状态','原因','原始日志']
     groups=defaultdict(list)
@@ -387,7 +397,7 @@ def report(out,rows,method='mad',source=None):
 def parser_for_tests():
     p=argparse.ArgumentParser(description=f'Ascend Bench {VERSION} · 不带测试类型进入菜单',epilog='网页平台：web [--port 8080] | 性能验收：accept --help | 方案管理：suite | 批量测试：run 配置.yaml/.xlsx [--dry-run] | templates | 性能分析：analyze 结果目录 [--method mad|iqr] | 环境检查：doctor [--target hccl] | 日志诊断：diagnose 文件或目录 | 离线子命令：report 目录 | baseline save 名称 目录 | compare 基线 当前 [--threshold 5]')
     p.add_argument('--version', action='version', version='Ascend Bench '+VERSION)
-    p.epilog+=' | 场景列表：scenes | 一键测试：scene health --devices 8 --dry-run'
+    p.epilog+=' | 场景列表：scenes | 一键测试：scene health --devices 8 --dry-run | 性能体检：health 结果目录 | 异常复测：retest 结果目录 --dry-run'
     selection.arguments(p)
     p.set_defaults(edition='auto')
     p.add_argument('kind',nargs='?',choices=KINDS+['all','status','resume','retry','matrix','hccl'])
@@ -415,6 +425,9 @@ def parser_for_tests():
 
 def main():
     import insights
+    if sys.argv[1:2] in (['health'],['retest']):
+        import checkup
+        return checkup.cli(sys.argv[1:],sys.modules[__name__])
     # Older launchers passed this switch before or after a subcommand.
     sys.argv[1:]=[arg for arg in sys.argv[1:] if arg!='--developer']
     if sys.argv[1:2]==['report-template']:
