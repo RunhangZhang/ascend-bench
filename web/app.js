@@ -36,17 +36,15 @@ function mark(el,on){
 function updateTabs(){
  const group=['doctor','hardware'].includes(screen)?'hardware':screen==='jobs'?'jobs':'home';
  for(const b of document.querySelectorAll('nav button'))mark(b,b.dataset.tab===group);
- $('workspace').hidden=!['home','projects','dual'].includes(screen);
- $('workspace').querySelector('.line').hidden=screen==='dual';
+ $('workspace').hidden=!['home','projects'].includes(screen);
  $('envTabs').hidden=group!=='hardware';
  for(const b of document.querySelectorAll('.tabs button')){
   mark(b,screen==='home'?b.id===(yamlMode?'yamlTab':sceneMode?'sceneTab':'formTab'):b.dataset.tab===screen);
  }
 }
 async function tab(id){
- if(['projects','home','accept','dual'].includes(screen))lastWorkspace=screen;
+ if(['projects','home','accept'].includes(screen))lastWorkspace=screen;
  if(screen!==id){
-  if(screen==='dual')Dual.leave();
   cancelPick();
   previewSeq++;clearTimeout(autoTimer);
   $('confirm').checked=false;$('start').disabled=true;
@@ -56,10 +54,9 @@ async function tab(id){
  for(const section of document.querySelectorAll('main>section'))section.hidden=section.id!==id;
  updateTabs();
  window.scrollTo(0,0);
- if(id==='dual')return Dual.open();
  if(id==='projects')return Projects.open();
  if(id==='accept')return loadAcceptance();
- if(id==='hardware')return Promise.all([devices(),refreshHardware()]);
+ if(id==='hardware')return Promise.all([settings.dual?Dual.refresh():devices(),refreshHardware()]);
  if(id==='jobs')return refreshHistory();
  if(id==='home'){
   invalidate();
@@ -67,8 +64,6 @@ async function tab(id){
  }
 }
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=run(()=>tab(b.dataset.tab));
-document.querySelector('nav [data-tab="home"]').onclick=run(()=>
- tab(settings.dual&&(screen==='dual'||(screen==='jobs'&&lastWorkspace==='dual'))?'dual':'home'));
 $('backWork').onclick=run(()=>tab(lastWorkspace));
 let autoTimer, currentPlan, submitting=false;
 function invalidate(){
@@ -77,22 +72,31 @@ function invalidate(){
  clearTimeout(autoTimer);
  $('commands').textContent='';
  $('showCommands').disabled=true;
+ $('dualYaml').disabled=true;$('planTarget').hidden=true;
  $('planned').textContent='';$('issues').textContent='';
  $('confirm').checked=false;$('confirm').disabled=true;$('start').disabled=true;
  $('remedies').hidden=true;
  if(sceneMode)$('saveProject').disabled=$('editScene').disabled=true;
  if(!settings||!started||screen!=='home')return;
- describe();
- autoTimer=setTimeout(previewPlan, yamlMode?390:125);
+ describe();Dual.allocation();
+ autoTimer=setTimeout(previewPlan,yamlMode?390:Dual.active()?240:125);
 }
 function switchMode(yaml,scenes=false){
  yamlMode=yaml;sceneMode=scenes;
+ if(settings.dual){
+  Dual.changeKind();
+  showPicker(null);
+  if(!yaml)$('reuse').checked=false;
+  showEdition();
+  if(!yaml&&!scenes)applyCapabilities();
+ }
  $('editionBar').hidden=yaml;
  $('formPane').hidden=$('testChoice').hidden=yaml||scenes;
  $('scenePane').hidden=!scenes;
  $('yamlPane').hidden=!yaml;
  $('saveActions').hidden=!(yaml||scenes);
  $('editScene').hidden=!scenes;
+ $('saveProject').hidden=scenes&&settings.dual;
  $('saveProject').disabled=yaml&&!$('editor').hidden;
  $('workGrid').classList.toggle('yaml',yaml);
  if(recommended&&!yaml)defaults();
@@ -142,6 +146,7 @@ function supports(n){
  return k==='p2p'?n===2:k==='matrix'?n>=2:k==='hccl'?[2,4,8,16].includes(n):true;
 }
 function choose(n){
+ if(Dual.active())return Dual.choose(n);
  if(!supports(n)||n>available.length)return;
  if(!$('smart').hidden||$('pool').value.trim()||$('strategy').value==='topology'){
   if($('smart').hidden)showPicker('smart');
@@ -155,9 +160,11 @@ for(const button of document.querySelectorAll('[data-kind]')){
  button.onclick=()=>{
   const k=button.dataset.kind;
   $('kind').value=k;
+  if(k!=='p2p')fold('moreKinds','otherKinds',false,'更多测试 ＋');
+  if(Dual.active())Dual.changeKind();
   if(!supports(selected().length))recommended=true;
   configure();
-  if(['hccl','flops','p2p'].includes(k)){
+  if(['hccl','flops','p2p'].includes(k)&&!Dual.active()){
    fold('advancedToggle','advanced',true,'收起参数 ‹');
   }
  };
@@ -166,6 +173,7 @@ for(const button of $('levels').children)button.onclick=()=>{
  $('level').value=button.dataset.level;$('level').onchange();
 };
 function reflectCards(){
+ if(Dual.active())return;
  const ids=selected();
  $('cardIds').textContent=ids.join(', ')||'暂无选择';
  if($('smart').hidden)$('quantity').value=ids.length||minimumCards();
@@ -176,41 +184,45 @@ function reflectCards(){
  }
 }
 function describe(){
+ Dual.layout();
  reflectCards();
  $('consent').textContent='正在核对计划…';
  if(sceneMode){
   $('planTitle').textContent=scene.name;
   $('planDescription').textContent=scene.description;
   const mode={hccl:'AIV + CCU',concurrency:'三种方式对照',fabric:commercial()?'逐对串行':'独立卡对并行'};
-  $('dispatch').textContent=mode[scene.id]||(commercial()?'逐卡串行':selected().length===1?'单卡':'自动 · 原生优先');
+  $('dispatch').textContent=mode[scene.id]||(commercial()?'逐卡串行':(Dual.active()?Dual.count():selected().length)===1?'单卡':'自动 · 原生优先');
   $('samples').textContent=(scene.warmup?'预热 '+scene.warmup+' 次 · ':'')+'采样 '+scene.repeat+' 次';
   $('measurement').textContent='综合报告';
   return;
  }
  const ids=selected(),k=$('kind').value,choice=$('metric').value;
- const count=ids.length,latency=choice.endsWith(':latency');
+ const count=Dual.active()?Dual.count():ids.length,latency=choice.endsWith(':latency');
  const warm=Number($('warmup').value),rep=Number($('repeat').value);
  const sampling=(warm?'预热 '+warm+' 次 · ':'')+'采样 '+rep+' 次';
  for(const b of document.querySelectorAll('[data-kind]')){
-  mark(b,b.dataset.kind===k);
+  mark(b,b.dataset.kind===k&&!Dual.paired());
   if(['h2d','d2h'].includes(b.dataset.kind))b.querySelector('b').textContent=types[b.dataset.kind]+(b.dataset.kind===k&&latency?' 时延':' 带宽');
  }
  for(const b of $('levels').children){
   const [w,r]=settings.levels[b.dataset.level];mark(b,w===warm&&r===rep);
  }
- const name=types[k]+(['h2d','d2h'].includes(k)?latency?' 时延':' 带宽':'');
+ const name=Dual.paired()?'H2D + D2H 带宽':types[k]+(['h2d','d2h'].includes(k)?latency?' 时延':' 带宽':'');
  const mode=$('execution').value;
  let dispatch={auto:'自动 · 原生优先',serial:'逐卡串行',parallel:'多进程并发',native:'仅原生多卡'}[mode];
  if(k==='matrix')dispatch=mode==='serial'?'逐对串行':'独立卡对并行';
  else if(k==='p2p')dispatch=latency?'单卡对':'单卡对 · 单向及双向';
- else if(k==='hccl')dispatch=choice.toUpperCase()+' · '+$('op').value;
+ else if(k==='hccl')dispatch=$('metric').selectedOptions[0].textContent+' · '+$('op').value;
  else if(count===1)dispatch='单卡';
  if(!$('concurrency').disabled&&$('concurrency').value)dispatch+=' · 上限 '+$('concurrency').value;
  const metric=$('metric').selectedOptions[0]?.textContent||'';
  $('sampling').textContent=sampling;
- $('summary').textContent=[metric,$('sizeBox').hidden?'':$('size').value,dispatch].filter(Boolean).join(' · ');
+ $('summary').textContent=k==='hccl'?
+  [metric,$('op').value,$('dtype').value,$('size').value].join(' · '):
+  [metric,$('sizeBox').hidden?'':$('size').value,dispatch].filter(Boolean).join(' · ');
  $('planTitle').textContent=yamlMode?'检查方案中…':count+' 卡 · '+name;
- $('planDescription').textContent=yamlMode?'卡号和执行方式以解析后的方案为准。':k==='matrix'?
+ $('planDescription').textContent=yamlMode?'卡号和执行方式以解析后的方案为准。':Dual.paired()?
+  '在同一卡组依次测量主机到设备、设备到主机的阶梯带宽。':k==='matrix'?
   '测量 '+count*(count-1)+' 条有向链路，生成'+(latency?'时延':'带宽')+'矩阵。':k==='hccl'?
   $('op').value+' · '+settings.operations[$('op').value]+'，数据类型 '+$('dtype').value+'。':settings.descriptions[k];
  $('dispatch').textContent=yamlMode?'按方案':dispatch;
@@ -232,8 +244,9 @@ function defaults(){
 }
 function commercial(){
  const choice=$('edition').value;
- return (choice==='auto'?settings.capabilities.edition:choice)==='commercial';
+ return (choice==='auto'?capabilities().edition:choice)==='commercial';
 }
+function capabilities(){return Dual.active()?Dual.capabilities():settings.capabilities;}
 function renderScenes(){
  const limited=commercial();
  const catalog=settings.scenarios;
@@ -246,6 +259,7 @@ function renderScenes(){
   mark(b,scene.id===s.id);
   b.onclick=()=>{
    scene=s;
+   if(Dual.active())Dual.changeKind();
    for(const option of $('scenes').children)mark(option,option===b);
    if(recommended)defaults();
    else invalidate();
@@ -254,9 +268,9 @@ function renderScenes(){
  }));
 }
 function showEdition(){
- const c=settings.capabilities;
- $('edition').options[0].textContent='自动 · '+(!c.standard&&!c.ub?'未检测到工具':c.edition==='commercial'?'商用版':'增强版');
- $('editionHint').textContent=commercial()?(c.standard?'逐卡串行 · URMA · 无 UBMEM 和独立时延':'需安装 ascend-dmi'):
+ const c=capabilities();
+ $('edition').options[0].textContent='自动 · '+(c.mixed?'按执行侧识别':!c.standard&&!c.ub?'未检测到工具':c.edition==='commercial'?'商用版':'增强版');
+ $('editionHint').textContent=c.mixed&&$('edition').value==='auto'?'两侧工具不同，按实际执行侧选择命令。':commercial()?(c.standard?'逐卡串行 · URMA · 无 UBMEM 和独立时延':'需安装 ascend-dmi'):
   !c.ub?'需安装 ascend-dmi-ub':c.standard?'原生多卡优先 · URMA / UBMEM':'可用 UBMEM · URMA 需要 ascend-dmi';
  renderScenes();
 }
@@ -281,30 +295,37 @@ function explain(resetSize=false){
  $('sizeBox').hidden=hide;
  if(resetSize)$('size').value=hide?'':choice==='urma:bw'?'4MB':'4KB';
  $('tip').textContent=settings.descriptions[k]+' '+(settings.metrics[choice]||settings.metrics[metric]||'')+
-  (k==='hccl'?' 当前算子 '+settings.operations[$('op').value]+'。按升序选择 2、4、8 或 16 卡。':
+  (k==='hccl'?' 当前算子 '+settings.operations[$('op').value]+(Dual.active()?'。整机使用两侧各 16 卡，单 OS 可用 2、4、8 或 16 卡。':'。按升序选择 2、4、8 或 16 卡。'):
   ' 工具 '+(commercial()||choice.startsWith('urma:')?'ascend-dmi':'ascend-dmi-ub')+'。')+
   (choice==='urma:bw'?' 使用标准 P2P 带宽命令，实际通路以工具和环境为准。':'');
  invalidate();
 }
 function configure(){
  const k=$('kind').value;
+ list('metric',options[k]);$('metric').value=settings.defaults[k][0];
+ applyCapabilities();
+ $('opBox').hidden=$('dtypeBox').hidden=k!=='hccl';
+ $('op').selectedIndex=$('dtype').selectedIndex=0;
+ explain(true);if(recommended)defaults();
+}
+function applyCapabilities(){
+ const k=$('kind').value,c=capabilities();
  const serial=commercial()&&k!=='hccl';
+ const forced=$('execution').options[0].disabled;
  for(const option of $('execution').options){
   option.disabled=serial?option.value!=='serial':option.value==='parallel'&&['hccl','p2p'].includes(k)||
    option.value==='native'&&!['hccl','h2d','d2h','flops'].includes(k);
  }
- if($('execution').selectedOptions[0].disabled)$('execution').value=serial?'serial':'auto';
- list('metric',options[k]);$('metric').value=settings.defaults[k][0];
+ if(forced&&!serial||$('execution').selectedOptions[0].disabled)$('execution').value=serial?'serial':'auto';
  for(const option of $('metric').options){
   const needsUB=serial&&/ubmem|latency/.test(option.value);
-  const needsDMI=!serial&&!settings.capabilities.standard&&settings.capabilities.ub&&option.value.startsWith('urma:');
+  const needsDMI=!serial&&!c.standard&&c.ub&&option.value.startsWith('urma:');
   option.disabled=needsUB||needsDMI;
+  option.dataset.label??=option.textContent;
+  option.textContent=option.dataset.label;
   if(option.disabled)option.textContent+=needsUB?' · 仅增强版':' · 缺少商用工具';
  }
- if($('metric').selectedOptions[0].disabled)$('metric').value='ubmem:bw';
- $('opBox').hidden=$('dtypeBox').hidden=k!=='hccl';
- $('op').selectedIndex=$('dtype').selectedIndex=0;
- explain(true);if(recommended)defaults();
+ if($('metric').selectedOptions[0].disabled)$('metric').value=serial?settings.defaults[k][0]:'ubmem:bw';
 }
 $('kind').onchange=configure;
 $('execution').onchange=()=>explain();
@@ -314,7 +335,10 @@ $('level').onchange=()=>{
  const [w,r]=settings.levels[$('level').value];
  $('warmup').value=w;$('repeat').value=r;invalidate();
 };
-$('reset').onclick=()=>{$('execution').value='auto';$('concurrency').value='';recommended=true;$('level').value='quick';$('level').onchange();configure();};
+$('reset').onclick=()=>{
+ if(Dual.active())Dual.reset();
+ $('execution').value='auto';$('concurrency').value='';recommended=true;$('level').value='quick';$('level').onchange();configure();
+};
 for(const el of document.querySelectorAll('#formPane input,#formPane select,#yaml')) el.addEventListener('input',invalidate);
 $('template').onchange=()=>{closeSuite();$('matched').textContent='选择规格后点击按规格生成。';$('yaml').value=settings.templates[$('template').value];invalidate();};
 $('upload').onchange=run(async()=>{
@@ -327,6 +351,8 @@ $('download').onclick=run(async()=>{
  a.download='suite.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 });
 function selected(){return $('devices').value.split(',').map(x=>x.trim()).filter(Boolean);}
+// Project and acceptance forms only bind unqualified, local ids.
+function localWorkIds(){return Dual.active()?[]:selected();}
 let topology=[],groupSeq=0,deviceSeq=0;
 function selectCards(ids){
  $('pickHint').textContent='';
@@ -445,6 +471,7 @@ function binding(){
  return {selection:ids};
 }
 async function effectiveYaml(){
+ if(Dual.active())return build();
  if(sceneMode)return (await api('suite',{yaml:build()})).yaml;
  if(!yamlMode||!$('reuse').checked)return build();
  return (await api('suite',{yaml:build(),...binding()})).yaml;
@@ -453,28 +480,35 @@ $('devices').oninput=()=>{recommended=false;highlight();invalidate();};
 function build(){
  if(yamlMode)return $('yaml').value;
  const ids=selected(), type=$('kind').value, metric=$('metric').value;
- if(!ids.length)throw Error('已授权空闲卡不足，请确认使用权并刷新设备。');
- if(ids.some(x=>!/^\d+$/.test(x))||new Set(ids).size!==ids.length)throw Error('请指定不重复的设备号');
+ const placed=Dual.active();
+ if(!placed){
+  if(!ids.length)throw Error('已授权空闲卡不足，请确认使用权并刷新设备。');
+  if(ids.some(x=>!/^\d+$/.test(x))||new Set(ids).size!==ids.length)throw Error('请指定不重复的设备号');
+ }
  const edition=$('edition').value;
  if(sceneMode){
+  if(placed)return Dual.recipe();
   if(scene.enhanced_only&&commercial())throw Error('多卡并发对照仅限增强版，请选择其他场景或切换测试工具。');
   return JSON.stringify({scenario:scene.id,settings:{devices:ids,edition}});
  }
  const test={type,edition,execution:$('execution').value,repeat:Number($('repeat').value),warmup:Number($('warmup').value)};
  if(!$('concurrency').disabled&&$('concurrency').value)test.concurrency=Number($('concurrency').value);
  if(type==='hccl'){
-  test.ranks=ids.length;
-  if(ids.length===16&&ids.join(',')!==Array.from({length:16},(_,i)=>i).join(','))throw Error('16 卡模式需要 0–15 全部设备');
-  if(ids.length!==16)test.devices=ids;
+  if(!placed){
+   test.ranks=ids.length;
+   if(ids.length===16&&ids.join(',')!==Array.from({length:16},(_,i)=>i).join(','))throw Error('16 卡模式需要 0–15 全部设备');
+   if(ids.length!==16)test.devices=ids;
+  }
   Object.assign(test,{op:$('op').value,dtype:$('dtype').value,mode:metric,size:$('size').value});
  }else{
-  test[type==='p2p'?'pair':'devices']=ids;
+  if(!placed)test[type==='p2p'?'pair':'devices']=ids;
   if(type==='flops')test.precision=metric;
   else{
    [test.backend,test.metric]=metric.split(':');
    if(test.backend!=='acl')test.size=$('size').value;
   }
  }
+ if(placed)return Dual.recipe(test);
  return JSON.stringify({name:type.toUpperCase()+' · '+ids.join(','),tests:[test]},null,2);
 }
 async function devices(){
@@ -509,11 +543,13 @@ function reportDevices(d){
  }));
  $('machineSummary').textContent=$('count').textContent+' · '+d.updated;
  $('machineHint').textContent=d.error||$('scope').textContent+'。空闲状态不代表已预约。';
- $('fleet').textContent=n?n+' 张 NPU':'设备未就绪';
- const c=settings.capabilities,warning=d.error||!c.standard&&!c.ub;
- $('health').textContent=d.error?'设备异常':!settings.allowed.length?'只读预览':warning?'工具待检查':c.edition==='commercial'?'商用 DMI 就绪':c.standard?'双工具就绪':'DMI-UB 就绪';
- $('health').classList.toggle('attention',!!warning);
- $('freeCount').textContent=available.length+' / '+n+' 张可用';
+ if(!settings.dual){
+  $('fleet').textContent=n?n+' 张 NPU':'设备未就绪';
+  const c=settings.capabilities,warning=d.error||!c.standard&&!c.ub;
+  $('health').textContent=d.error?'设备异常':!settings.allowed.length?'只读预览':warning?'工具待检查':c.edition==='commercial'?'商用 DMI 就绪':c.standard?'双工具就绪':'DMI-UB 就绪';
+  $('health').classList.toggle('attention',!!warning);
+ }
+ if(!Dual.active())$('freeCount').textContent=available.length+' / '+n+' 张可用';
  reflectCards();
  Projects.sync();
 }
@@ -549,6 +585,7 @@ async function previewPlan(){
   const plan=await api('plan',{yaml});
   if(seq!==previewSeq)return;
   currentPlan={yaml:plan.yaml||yaml,plan};
+  $('dualYaml').disabled=false;
   if(sceneMode)$('saveProject').disabled=$('editScene').disabled=false;
   $('commands').textContent=plan.commands;$('showCommands').disabled=false;
   if(yamlMode){
@@ -557,18 +594,35 @@ async function previewPlan(){
   }
   $('planned').textContent=yamlMode||sceneMode||plan.total>1?plan.tasks+' 项测试 · '+plan.total+' 个正式计划':'';
   $('consent').textContent='我已获准使用这 '+plan.devices.length+' 张卡';
+  Dual.present(plan);
+  $('saveProject').hidden=!!plan.distribution;
   checkReady();
  }catch(e){
   if(seq!==previewSeq)return;
   $('consent').textContent='计划未就绪';
   if(yamlMode)$('planTitle').textContent='请检查方案';
+  if(Dual.active())Dual.allocation(null,true);
   $('issues').textContent=!settings.dual&&!settings.allowed.length?'只读预览。请在服务启动时指定 --allow-devices 或在 YAML 中查看命令。':e.message;
   $('remedies').hidden=false;$('rematch').hidden=true;
  }
 }
 $('rematch').onclick=()=>choose(selected().length);
-$('preview').onclick=run(async()=>{await devices();invalidate();});
+async function refreshPlacement(){
+ // Revoke consent before awaiting SSH. The old plan must not stay actionable.
+ invalidate();clearTimeout(autoTimer);
+ $('refresh').disabled=true;
+ try{await Dual.refresh();}
+ finally{
+  $('refresh').disabled=false;
+  if(screen==='home'&&Dual.active())invalidate();
+ }
+}
+$('preview').onclick=run(async()=>{
+ if(Dual.active())return refreshPlacement();
+ await devices();invalidate();
+});
 $('refresh').onclick=run(async()=>{
+ if(Dual.active())return refreshPlacement();
  const info=await api('info');
  const before=JSON.stringify(settings.capabilities);
  Object.assign(settings,{toolIssues:info.toolIssues,dmi:info.dmi,dmiUB:info.dmiUB,cann:info.cann,capabilities:info.capabilities});
@@ -602,7 +656,7 @@ $('start').onclick=run(async()=>{
   await launch(ticket);
  }finally{
   submitting=false;invalidate();
-  if(screen==='home')await devices();
+  if(screen==='home')await (Dual.active()?Dual.refresh():devices());
  }
 });
 function showTools(){
@@ -617,6 +671,7 @@ function showTools(){
  $('toolHint').textContent=[hint,tools['ascend-dmi'].issue,!commercial()&&tools['ascend-dmi-ub'].issue].filter(Boolean).join(' ');
 }
 async function reuseConfig(text){
+ if(settings.dual)return editYaml(text);
  // Only round-trip exact Quick form recipes. YAML extensions, targets, and
  // multi-task recipes stay intact in the editor.
  let cfg;
@@ -638,7 +693,7 @@ async function reuseConfig(text){
  explain(true);
  $('size').value=t.size??'';$('concurrency').value=t.concurrency??'';
  $('repeat').value=t.repeat;$('warmup').value=t.warmup;
- if(['p2p','hccl','flops'].includes(k))fold('moreKinds','otherKinds',true,'收起 −');
+ if(k==='p2p')fold('moreKinds','otherKinds',true,'收起 −');
  let rebuilt;
  try{rebuilt=JSON.parse(build()).tests[0];}catch{return editYaml(text);}
  if(!t.edition)delete rebuilt.edition;
@@ -650,11 +705,15 @@ let started=false;
 async function init(){
  settings=await api('info');
  Object.assign(options,allOptions,{d2h:allOptions.h2d,matrix:allOptions.p2p});
+ await Dual.init();
  showTools();
  $('gate').hidden=true;$('shell').hidden=false;
  $('version').textContent='v'+settings.version;
- $('dualTab').hidden=!settings.dual;
- if(settings.dual)$('formTab').textContent='本机测试';
+ if(settings.dual){
+  $('remedyEnv').onclick=run(()=>tab('hardware'));
+  $('remedyEnv').textContent='设备与环境';
+  $('reuse').parentElement.lastChild.textContent='用本机选卡覆盖本机方案';
+ }
  $('scope').textContent=settings.allowed.length===16?'授权范围 · 0–15':settings.allowed.length?'授权卡号 · '+settings.allowed.join(', '):'只读模式 · 未授予执行权限';
  refreshProfiles(settings.profiles,settings.preferred);fillTemplates('quick');
  list('op',['all_reduce','reduce_scatter','reduce_scatterv','reduce','all_gather','all_gatherv','alltoall','alltoallv','alltoallvc','broadcast','scatter']);
@@ -662,20 +721,25 @@ async function init(){
  if(!started){
   started=true;
   setInterval(()=>{if(!$('shell').hidden&&!document.hidden)poll().then(()=>{Projects.sync();if(currentPlan)checkReady();$('acceptOK').onchange();}).catch(e=>alertBox(e.message));},2000);
-  setInterval(()=>{if(!['jobs','dual'].includes(screen)&&!$('shell').hidden&&!document.hidden)devices().catch(e=>alertBox(e.message));},7000);
+  setInterval(()=>{if(screen!=='jobs'&&!(settings.dual&&(screen==='hardware'||screen==='home'&&Dual.active()))&&!$('shell').hidden&&!document.hidden)devices().catch(e=>alertBox(e.message));},7000);
+  setInterval(Dual.tick,15000);
  }
  await devices();defaults();
  await Promise.all([Projects.recent(),refreshHistory()]);
- if(settings.dual&&!job.active)await tab('dual');
+ if(settings.dual&&!Dual.registered()&&!job.active)await tab('hardware');
 }
 $('login').onsubmit=async e=>{
  e.preventDefault();
+ const enter=$('login').querySelector('button');
+ if(enter.disabled)return;
+ enter.disabled=true;enter.textContent='正在连接…';$('loginError').textContent='';
  try{await api('login',{token:$('secret').value.trim()});$('secret').value='';await init();}
- catch(err){$('loginError').textContent=err.message;}
+ catch(err){if($('shell').hidden)$('loginError').textContent=err.message;else alertBox(err.message);}
+ finally{enter.disabled=false;enter.textContent='进入控制台 →';}
 };
 init().catch(e=>{if(!$('shell').hidden)alertBox(e.message);});
 
-$('openDoctor').onclick=run(()=>tab('doctor'));
+$('openDoctor').onclick=run(()=>tab(settings.dual?'hardware':'doctor'));
 $('target').onchange=()=>{$('skipUb').disabled=!['all','hccl'].includes($('target').value);};
 let checks=[];
 function showChecks(){
@@ -928,7 +992,7 @@ function acceptOptions(){
  resetAccept();
  const merge=$('act').value==='merge',noPlan=!$('acceptSuite').value;
  $('runList').hidden=$('act').value==='test';
- $('acceptCards').disabled=noPlan;
+ $('acceptCards').disabled=noPlan||Dual.active();
  $('makeReport').textContent=merge?'生成验收报告':'预览验收命令';
  $('acceptHint').textContent=noPlan?'合并所有成功指标。选择目标方案可按设备和档位筛选。':
   '不勾选沿用选卡时，按方案中的设备号执行。当前方案请先在工作台应用编辑。';
@@ -940,7 +1004,8 @@ async function loadAcceptance(){
  $('acceptSuite').value=old;
  list('acceptProfile',[['','保留方案自带验收线'],...Array.from($('profile').options).slice(1).map(o=>o.value)]);
  $('acceptProfile').value=profile;
- $('acceptIds').textContent=selected().join(', ')||'未选择';
+ $('acceptIds').textContent=localWorkIds().join(', ')||'未选择本机卡组';
+ if(Dual.active())$('acceptCards').checked=false;
  acceptOptions();
  await refreshLibrary({},$('library').options.length?$('library').value:undefined);
  const rows=await api('sources');
@@ -967,7 +1032,7 @@ $('makeReport').onclick=run(async()=>{
  if(key)body.yaml=key==='current'?$('yaml').value:settings.templates[key];
  if($('acceptProfile').value)body.profile=$('acceptProfile').value;
  if(key&&$('acceptCards').checked){
-  body.selection=selected();
+  body.selection=localWorkIds();
   if(!body.selection.length)throw Error('请在工作台选卡');
  }
  const file=$('galaxy').files[0];

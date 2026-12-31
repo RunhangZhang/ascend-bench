@@ -132,14 +132,12 @@ h1{font-size:25px}h2{font-size:17px;color:var(--ink)}
 .dash>.panel{margin:0;padding:24px 26px}
 .sheet,.field,#formPane{display:grid;gap:20px;min-width:0}.field{gap:10px}
 .sheet>*{min-width:0}
-.types{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.types button{display:grid;grid-template-columns:auto 1fr;gap:0 9px;padding:14px 12px;text-align:left;justify-content:start;align-items:center;border-radius:10px}
+.types{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.types button{display:grid;justify-items:center;align-content:center;gap:3px;padding:12px 3px;min-width:0;border-radius:10px}
 .types button,.choices button{color:var(--ink);background:white;border:1px solid #cfdee5}
 .types button:hover,.choices button:not(:disabled):hover{filter:none;border-color:var(--accent);color:var(--accent)}
-.types .ic{grid-row:1/3;width:34px;height:36px;background:#eef3f7;border-radius:8px;display:grid;place-items:center}
 .types button small{font-weight:400;font-size:12px}.types b{font-size:15px;white-space:nowrap}
 .types button.selected,.choices button.selected{color:var(--accent);border-color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent);background:var(--tint)}
-.types .selected .ic{background:#ceeee6}
 .choices{gap:9px;flex-wrap:wrap}.choices button{min-width:68px;padding:6px 14px;font-size:14px;font-weight:510}
 .choices button:disabled{color:#798e9d;background:#edf1f4;border-color:transparent;box-shadow:none}
 .devicebar{padding:7px 13px;background:#f7fafc;border:1px solid #e1eaef;border-radius:9px;font-size:13px;overflow-wrap:anywhere}
@@ -193,7 +191,7 @@ h1{font-size:25px}h2{font-size:17px;color:var(--ink)}
 #saveActions #editScene:not([hidden])+#saveProject{flex:none}
 @media(max-width:1050px){
  .dash{grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:14px}
- .dash>.panel{padding:18px}.types .ic{display:none}.types button{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+ .dash>.panel{padding:18px}.types{gap:6px}.types b{font-size:13px}.types button small{font-size:11px}
  .recent .record{grid-template-columns:1.2fr 1fr auto}.recent .record>div:nth-child(2){display:none}.choices button{min-width:54px;padding:6px 10px}
 }
 @media(max-width:850px){
@@ -210,14 +208,14 @@ h1{font-size:25px}h2{font-size:17px;color:var(--ink)}
  .recent>.row{padding:12px 15px}.sheet,#formPane{gap:16px}
 }
 @media(max-width:540px){
- #workspace .tabs{width:100%;justify-content:space-between;gap:4px}
+ #workspace .tabs{width:100%;justify-content:space-between;flex-wrap:wrap;gap:4px}
  #workspace .tabs button{font-size:15px;white-space:nowrap}
  #scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
  .edition{padding-bottom:10px}
  #cardChoice .devicebar .line{gap:6px}
  #cardChoice .devicebar{gap:4px}
  #saveActions{gap:6px}
- .dash>.panel{padding:15px}.types{gap:6px}.types button{padding:12px 3px;align-items:center}.types button b{font-size:13px}.types button small{font-size:11px}
+ .dash>.panel{padding:15px}.types{grid-template-columns:repeat(6,minmax(0,1fr))}.types button{grid-column:span 2;padding:9px 2px}.types button:nth-child(n+4){grid-column:span 3}.types button b{font-size:13px}.types button small{font-size:11px}
  .tabs button{font-size:16px}.choices{gap:6px}.choices button{min-width:42px;padding:6px 10px}
  #workspace{padding:14px 0 8px}#workspace .line{margin-left:auto}
  #cards{grid-template-columns:repeat(2,minmax(0,1fr))}.grid{grid-template-columns:1fr}

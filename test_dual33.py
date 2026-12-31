@@ -522,6 +522,81 @@ class FakeServer(unittest.TestCase):
         self.assertIn('OS2 [0,1,2,3,4,5,6,7]',p.stdout)
         self.assertUnoccupied()
 
+    def test_31_quick_rejects_non_collectives_in_joint_requests(self):
+        # Changing the HTML control, importing YAML or mixing tasks cannot
+        # route a DMI test through the 32-rank path.
+        for kind in ('h2d','d2h','matrix','p2p','flops'):
+            task=dict(type=kind,ranks=32)
+            for tests in ([task],joint()['tests']+[task]):
+                with self.subTest(kind=kind,mixed=len(tests)>1),self.assertRaisesRegex(ValueError,'只支持'):
+                    self.ui.prepare(json.dumps(dict(placement=dict(os='joint'),tests=tests)))
+        self.assertFalse(self.ui.previews)
+        self.assertFalse((self.root/'contact').exists())
+        self.assertUnoccupied()
+
+    def test_32_both_full_groups_are_not_one_32p_job(self):
+        self.free()
+        for cfg in (recipe('both',16),dict(placement=dict(os='both'),
+                    tests=[dict(type='hccl',ranks=16,mode='aiv',op='all_reduce',size='4KB')])):
+            plan=self.ui.plan(batch.dump_config(cfg))
+            self.assertEqual(plan['mode'],'both')
+            self.assertEqual(plan['distribution'],dict(os1=dual.ALL,os2=dual.ALL))
+            self.assertEqual(len(plan['parts']),2)
+            self.assertNotIn('-n 32 ',plan['commands'])
+            self.assertEqual(self.ui.plan(plan['yaml']),plan)
+        plan=self.ui.plan(json.dumps(joint()))
+        self.assertEqual(plan['mode'],'joint')
+        self.assertEqual(list(plan['parts']),['os1'])
+        self.assertEqual(plan['commands'].count('-n 32 '),2)
+        self.assertUnoccupied()
+
+    def test_33_quick_preserves_os_and_p2p_direction_on_yaml_handoff(self):
+        cfg=dict(name='P2P',placement=dict(os='both',devices=dict(os1=['9','8'],os2=['3','1'])),
+                 tests=[dict(type='p2p',edition='auto',execution='auto',backend='urma',
+                             metric='bw',size='4MB',repeat=1,warmup=0)])
+        plan=self.ui.plan(json.dumps(cfg))
+        self.assertIn('--ds 9 --dd 8',plan['commands'])
+        self.assertIn('--ds 3 --dd 1',plan['commands'])
+        self.assertEqual(self.ui.plan(plan['yaml']),plan)
+        with self.assertRaisesRegex(ValueError,'不能覆盖 OS'):
+            self.ui.suite(dict(yaml=plan['yaml'],selection=['8','9']))
+        self.assertUnoccupied()
+
+    def test_34_web_joint_approval_rechecked_if_os2_busy_or_scope_changes(self):
+        self.free()
+        source=batch.dump_config(joint())
+        approval=self.ui.prepare(source)
+        busy=self.root/'os2/busy-9'
+        busy.touch()
+        with self.assertRaisesRegex(ValueError,'OS2.*9'):
+            self.ui.start(dict(confirm=True,ticket=approval['ticket']))
+        busy.unlink()
+        approval=self.ui.prepare(source)
+        dual.register(self.file,dict(self.cfg,allow_os2=dual.ALL[:8]),replace=True)
+        with self.assertRaisesRegex(ValueError,'授权'):
+            self.ui.start(dict(confirm=True,ticket=approval['ticket']))
+        self.assertFalse(self.ui.previews)
+        self.assertUnoccupied()
+
+    def test_35_readonly_site_edit_does_not_erase_or_expand_device_permissions(self):
+        app=webapp.Platform(self.out,set(),site=self.file,remote_allowed={'2'})
+        self.addCleanup(app.close)
+        show=app.registry.handle(app,dict(action='show'))
+        self.assertEqual(show['saved_masks'],dict(os1=dual.ALL,os2=dual.ALL))
+        edit=dict(action='register',replace=True,config=dict(name='changed',nic='demo'))
+        changed=app.registry.handle(app,edit)
+        self.assertEqual(changed['config']['allow_os1'],[])
+        self.assertEqual(changed['config']['allow_os2'],['2'])
+        self.assertEqual(dual.read(self.file)['allow_os1'],dual.ALL)
+        self.assertEqual(dual.read(self.file)['allow_os2'],dual.ALL)
+        edit['config']['allow_os2']='all'
+        with self.assertRaisesRegex(ValueError,'授权上限'):
+            app.registry.handle(app,edit)
+        edit['config']['allow_os2']=''
+        self.assertEqual(app.registry.handle(app,edit)['config']['allow_os2'],[])
+        self.assertEqual(dual.read(self.file)['allow_os2'],[])
+        self.assertUnoccupied()
+
 
 if __name__=='__main__':
     unittest.main()

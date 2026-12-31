@@ -52,6 +52,20 @@ class WorkbenchTests(unittest.TestCase):
         for asset in dom.assets:
             self.assertTrue((webapp.BASE/'web'/webapp.STATIC[asset][0]).is_file())
 
+    def test_one_quick_form_with_site_settings_in_hardware(self):
+        html=(webapp.BASE/'web/index.html').read_text()
+        dom=Structure()
+        dom.feed(html)
+        self.assertFalse({'dualTab','dualStart','dualConsent','dualModes'}.intersection(dom.ids))
+        home=html.split('<section id="home">',1)[1].split('</section>',1)[0]
+        for control in ('osTarget','placement','hcclScale','hcclModes','confirm','start'):
+            self.assertIn('id="'+control+'"',home)
+        self.assertEqual(home.count('data-ranks="32"'),1)
+        self.assertNotIn('value="joint"',home)
+        hardware=html.split('<section id="hardware"',1)[1].split('</section>',1)[0]
+        for control in ('siteForm','nodeCards','dualDoctor','dualTable'):
+            self.assertIn('id="'+control+'"',hardware)
+
     @patch('environment.issue',return_value='')
     def test_automatic_plans_dont_mutate_other_tabs(self, _issue):
         first = self.app.prepare(YAML)

@@ -282,7 +282,7 @@ window.Projects = (() => {
   ]);
   if(seq!==revision)return;
   const old=draft.original;
-  const ids=selected();
+  const ids=localWorkIds();
   if(ids.join(',')!==draft.ids.join(',')){
    draft.ids=ids;
    $('pjCards').checked=false;
@@ -316,7 +316,7 @@ window.Projects = (() => {
  async function edit(original){
   ++revision;
   report=null;
-  draft={original,ids:selected()};
+  draft={original,ids:localWorkIds()};
   $('projectArea').innerHTML=`<form id="pjForm">
    <div class="row pj-tools"><h1>${original?'项目设置':'新建项目'}</h1><button type="button" class="light" id="pjCancel">取消</button></div>
    <div class="dash">

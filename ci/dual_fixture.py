@@ -66,7 +66,11 @@ if [ "$1" = /proc/sys/kernel/random/boot_id ]; then echo boot{i}; else exec /bin
     executable(root/'os1/ssh',SSH)
     executable(root/'mpich/bin/mpirun',"""#!/bin/sh
 echo "$*" >> "$DEMO_DIR/mpilog"
-echo '4096 | 8 | 41 | success'
+while [ "$#" -gt 1 ]; do
+ if [ "$1" = -b ]; then echo "$2 | 8 | 41 | success"; exit 0; fi
+ shift
+done
+exit 1
 """)
     executable(root/'cann/tools/hccl_test/bin/all_reduce_test','#!/bin/sh\nexit 0\n')
     (root/'cann/version.cfg').write_text('version=demo\n')
@@ -97,14 +101,24 @@ def simulate_worker():
     transport.worker()
 
 
-def serve(folder):
+def serve(folder, preset='new'):
+    import dual
     import webapp
     import threading
     cfg=setup(folder)
     display_hostname('ascend-os1')
     all_cards=webapp.cardset('all')
-    app=webapp.Platform(folder/'results',all_cards,cfg['os2_ip'],site=folder/'site.yaml',
-                        remote_allowed=all_cards,ssh=cfg['ssh'],directory=cfg['directory'])
+    if preset not in ('new','readonly','remote','no-peer'):
+        raise ValueError('Unknown test preset')
+    if preset!='new':
+        dual.register(folder/'site.yaml',cfg)
+        for side in ('os1','os2'):
+            for marker in (folder/side).glob('busy-*'):
+                marker.unlink()
+    app=webapp.Platform(folder/'results',set() if preset in ('readonly','remote') else all_cards,
+                        None if preset=='no-peer' else cfg['os2_ip'],site=folder/'site.yaml',
+                        remote_allowed=set() if preset=='readonly' else all_cards,
+                        ssh=cfg['ssh'],directory=cfg['directory'])
     with webapp.server(app,0) as httpd:
         threading.Thread(target=httpd.serve_forever,daemon=True).start()
         print(json.dumps(dict(url='http://127.0.0.1:'+str(httpd.server_port),token=app.token,
@@ -121,4 +135,4 @@ if __name__=='__main__':
         simulate_worker()
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            serve(Path(tmp).resolve())
+            serve(Path(tmp).resolve(),*sys.argv[1:])

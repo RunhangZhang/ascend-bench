@@ -14,7 +14,7 @@
 <button class="live" id="badge" data-tab="jobs">本机服务</button></header>
 <main><div id="notice" role="alert" hidden></div>
 <div id="workspace" class="top row">
-<div class="tabs"><button id="dualTab" data-tab="dual" hidden>双 OS</button><button data-tab="home" class="selected" id="formTab">快速测试</button><button id="sceneTab">场景测试</button><button data-tab="projects">项目验收</button><button id="yamlTab">方案与 YAML</button></div>
+<div class="tabs"><button data-tab="home" class="selected" id="formTab">快速测试</button><button id="sceneTab">场景测试</button><button data-tab="projects">项目验收</button><button id="yamlTab">方案与 YAML</button></div>
 <div class="line"><button class="link" id="openDoctor"><span id="fleet"></span><span id="health" class="status"></span> ›</button><button class="link" id="refresh" title="刷新设备" aria-label="刷新设备">↻</button></div>
 </div>
 <div class="top row" id="envTabs" hidden><div class="tabs"><button data-tab="hardware">硬件与组网</button><button data-tab="doctor">环境诊断</button></div><button class="link" id="backWork">返回工作台 →</button></div>
@@ -29,14 +29,46 @@
 <div id="scenes" class="choices"></div>
 </div>
 <div class="field" id="testChoice"><div class="row"><h2>测什么</h2><button class="link" id="moreKinds" aria-expanded="false">更多测试 ＋</button></div>
-<div class="types"><button data-kind="h2d" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 5h12v5H3zM3 14h12v5H3zM18 12h5m-3-3 3 3-3 3"/></svg></span><b>H2D 带宽</b><small>主机 → 设备</small></button><button data-kind="d2h" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M10 5h12v5H10zM10 14h12v5H10zM7 12H1m3-3-3 3 3 3"/></svg></span><b>D2H 带宽</b><small>设备 → 主机</small></button><button data-kind="matrix" class="light"><span class="ic"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7v7H2zM15 13h7v7h-7zM6 14v3h6m6-3-3 3 3 3M18 10V7h-6m3-3-3 3 3 3"/></svg></span><b>P2P 矩阵</b><small>卡间双向测量</small></button></div>
-<div id="otherKinds" class="choices" hidden><button data-kind="p2p">P2P 单卡对</button><button data-kind="hccl">HCCL 集合通信</button><button data-kind="flops">算力</button></div>
+<div class="types" role="group" aria-label="测试项目">
+<button data-kind="h2d"><b>H2D 带宽</b><small>主机 → 设备</small></button>
+<button data-kind="d2h"><b>D2H 带宽</b><small>设备 → 主机</small></button>
+<button data-kind="matrix"><b>P2P 矩阵</b><small>卡间双向测量</small></button>
+<button data-kind="flops"><b>算力</b><small>TFLOPS</small></button>
+<button data-kind="hccl"><b>HCCL</b><small>集合通信</small></button>
+</div>
+<div id="otherKinds" class="choices" hidden><button data-kind="p2p">P2P 单卡对</button>
+<button id="transfer" hidden>H2D + D2H 阶梯带宽</button></div>
 <div hidden><label>测试类型<select id="kind"><option value="h2d">H2D · 主机到设备</option><option value="d2h">D2H · 设备到主机</option><option value="p2p">P2P · 卡间传输</option><option value="matrix">P2P · 性能矩阵</option><option value="flops">算力</option><option value="hccl">HCCL · 集合通信</option></select></label>
 </div></div>
 <div id="bindingPanel" class="devicebar" hidden><label class="check"><input id="reuse" type="checkbox">跟随工作台选卡</label><small id="reuseHint">使用方案中保存的卡号。</small></div>
-<div class="field" id="cardChoice"><div class="row"><h2>用几张卡</h2><small id="freeCount">正在读取设备…</small></div>
+<div class="field" id="cardChoice"><div class="row"><h2 id="countTitle">用几张卡</h2><small id="freeCount">正在读取设备…</small></div>
+<div id="hcclScale" class="choices" role="group" aria-label="HCCL 通信规模" hidden>
+<button data-ranks="16">单 OS · 16 卡</button><button data-ranks="32">整机 · 32 卡</button>
+<button id="smallGroup" class="link" aria-expanded="false" aria-controls="quantities">小卡组 ›</button>
+</div>
 <div class="choices" id="quantities"><button>1 卡</button><button>2 卡</button><button>4 卡</button><button>8 卡</button><button>16 卡</button></div>
-<div class="devicebar row"><div><small>已选卡号　</small><b id="cardIds"></b></div><div class="line"><button class="link" id="smartToggle" aria-expanded="false" aria-controls="smart">智能选卡 ›</button><button class="link" id="manualToggle" aria-expanded="false" aria-controls="manual">手动选卡 ›</button></div></div>
+<div id="collectiveMode" hidden>
+<div class="row"><h2>打流模式</h2><small id="collectiveOp"></small></div>
+<div class="choices" role="group" aria-label="打流模式" id="hcclModes">
+<button data-mode="aiv">AIV</button><button data-mode="ccu">CCU</button><button data-mode="aiv,ccu">AIV + CCU</button>
+</div>
+</div>
+<div id="placement" hidden>
+<div class="row">
+<label for="osTarget" id="targetLabel">执行设备</label>
+<select id="osTarget" aria-label="执行位置">
+<option value="auto">自动选 OS</option><option value="os1">指定 OS1</option><option value="os2">指定 OS2</option>
+<optgroup label="高级"><option value="both">两侧分测</option></optgroup>
+</select>
+<button class="link" id="dualManualToggle" aria-expanded="false" aria-controls="dualManual">手动选卡 ›</button>
+</div>
+<div id="dualAlloc" class="devicebar" aria-live="polite"></div>
+<div class="inset" id="dualManual" hidden>
+<div class="row"><small id="dualGuide"></small><button class="link" id="dualReset">恢复自动选卡</button></div>
+<div id="manualCards"></div>
+</div>
+</div>
+<div id="localSelection" class="devicebar row"><div><small>已选卡号　</small><b id="cardIds"></b></div><div class="line"><button class="link" id="smartToggle" aria-expanded="false" aria-controls="smart">智能选卡 ›</button><button class="link" id="manualToggle" aria-expanded="false" aria-controls="manual">手动选卡 ›</button></div></div>
 <div id="smart" class="inset" hidden>
 <div class="grid">
 <label>需要几张卡<input id="quantity" type="number" min="1" max="16" value="1"></label>
@@ -66,8 +98,8 @@
 <div class="row divider"><small id="summary"></small><button class="link" id="advancedToggle" aria-expanded="false">高级参数 ›</button></div>
 <div id="advanced" hidden><div class="grid"><label id="metricBox">测试项目<select id="metric"></select></label>
 <label id="sizeBox">数据量<input id="size" value="4KB"></label>
-<label>执行模式<select id="execution"><option value="auto">自动 · 原生优先</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">多进程并发</option><option value="native">仅原生 · 不回退</option></select></label>
-<label><span id="capTitle">每组卡数上限</span><input id="concurrency" type="number" min="1" max="256" placeholder="留空使用全部已选卡"></label>
+<label id="executionBox">执行模式<select id="execution"><option value="auto">自动 · 原生优先</option><option value="serial">串行 · 单卡独立测试</option><option value="parallel">多进程并发</option><option value="native">仅原生 · 不回退</option></select></label>
+<label id="capBox"><span id="capTitle">每组卡数上限</span><input id="concurrency" type="number" min="1" max="256" placeholder="留空使用全部已选卡"></label>
 <label>重复轮数<input id="repeat" type="number" min="1" value="1"></label>
 <label>外部预热次数<input id="warmup" type="number" min="0" value="0"></label>
 <label id="opBox" hidden>算子<select id="op"></select></label>
@@ -85,74 +117,14 @@
 <div class="row"><label class="upload">导入 YAML<input id="upload" type="file" accept=".yaml,.yml" hidden></label><button id="download" class="light">保存 YAML</button></div></div>
 <div class="row" id="saveActions" hidden><button id="editScene" class="link" hidden>展开到 YAML 编辑 ›</button><button id="saveProject" class="light">保存为项目</button></div></div>
 <aside class="panel plan">
-<div class="row"><h2>本次计划</h2><button class="link" id="showCommands" disabled>查看命令</button></div>
+<div class="row"><h2>本次计划</h2><div class="line"><button class="link" id="dualYaml" hidden disabled>编辑 YAML</button><button class="link" id="showCommands" disabled>查看命令</button></div></div>
 <div id="planTitle" class="big"></div><p id="planDescription"></p>
 <div class="facts" aria-live="polite"><div><span>执行方式</span><strong id="dispatch"></strong></div><div><span>采样计划</span><strong id="samples"></strong></div><div><span>输出</span><strong id="measurement"></strong></div></div>
-<div id="planned"></div><div id="issues" role="status"></div>
-<div class="row" id="remedies" hidden><button class="link" id="rematch">重新匹配</button><button class="link" data-tab="doctor">环境诊断</button><button class="light" id="preview">重新检查</button></div>
+<div id="planTarget" hidden></div><div id="planned"></div><div id="issues" role="status"></div>
+<div class="row" id="remedies" hidden><button class="link" id="rematch">重新匹配</button><button id="remedyEnv" class="link" data-tab="doctor">环境诊断</button><button class="light" id="preview">重新检查</button></div>
 <div class="foot"><label class="check"><input type="checkbox" id="confirm" disabled><span id="consent">我已获准使用所选设备</span></label>
 <button id="start" disabled>开始测试　→</button><small>启动前复查空闲状态，卡被占用时停止提交</small></div></aside></div>
 <div class="panel recent"><div class="row"><h2>继续上次的工作</h2><button class="link" data-tab="jobs">全部任务 ›</button></div><div id="recentProject"></div><div id="recentJob"></div></div>
-</section>
-<section id="dual" hidden>
-<div class="row dual-top">
-<div><h1 id="siteTitle">双 OS 工作台</h1><small id="siteSummary" role="status"></small></div>
-<div class="line"><button class="link" id="siteEdit">站点设置</button><button class="light" id="siteRefresh">刷新两侧</button></div>
-</div>
-<form class="panel" id="siteForm" hidden>
-<h2>注册服务器</h2><p id="siteEndpoint"></p>
-<div class="grid">
-<label>站点名称<input id="siteName" maxlength="100" required></label>
-<label>通信网卡前缀<input id="siteNic" required></label>
-<label>OS1 授权卡号<input id="siteAllow1" placeholder="留空只读"></label>
-<label>OS2 授权卡号<input id="siteAllow2" placeholder="留空只读"></label>
-<label>OS1 IPv4 · 32P 时填写<input id="siteIP1" placeholder="可选"></label>
-<label>OS2 IPv4 · 32P 时填写<input id="siteIP2" placeholder="可选"></label>
-</div>
-<p id="siteAccess"></p><div class="row"><button id="siteSave">保存并检查资源</button><button class="link" id="siteCancel" type="button">取消</button></div>
-</form>
-<div id="siteBody" hidden>
-<div class="dash">
-<div class="panel">
-<div class="row"><h2>整机资源</h2><small id="dualGuide">选择测试范围，或直接点击空闲卡</small></div>
-<div id="nodeCards"></div>
-<div class="row"><div class="dual-legend"><span>空闲</span><span>已选</span><span>占用</span><span>未授权 / 未知</span></div>
-<button id="dualReset" class="link">恢复自动选卡</button></div>
-<div class="dual-fields">
-<h2>测试范围</h2>
-<div class="dual-modes" id="dualModes">
-<button data-os="auto">智能单侧</button><button data-os="os1">仅 OS1</button><button data-os="os2">仅 OS2</button><button data-os="both">两侧分测</button><button data-os="joint">32P 联合</button>
-</div>
-<div class="grid">
-<label>测试项目<select id="dualKind">
-<option value="h2d">H2D 阶梯带宽</option><option value="d2h">D2H 阶梯带宽</option><option value="transfer">H2D + D2H 阶梯带宽</option>
-<option value="flops">FP16 算力</option><option value="p2p">P2P 单卡对 · URMA 32 MiB</option>
-<option value="fabric">P2P 方向矩阵 · URMA</option><option value="health">快速健康检查</option>
-<option value="basic">基础性能</option><option value="concurrency">并发对照</option>
-<option value="hccl">本地 HCCL · AllReduce</option></select></label>
-<label id="dualCountLabel">每侧卡数<select id="dualCount"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select></label>
-<label id="dualModeLabel" hidden>HCCL 模式<select id="dualMode"><option value="aiv,ccu">AIV + CCU</option><option value="aiv">AIV</option><option value="ccu">CCU</option></select></label>
-<label>采样档位<select id="dualSamples"><option value="0,1">快速 · 1 次</option><option value="2,5">标准 · 预热 2 次，实测 5 次</option><option value="5,30">稳定性 · 预热 5 次，实测 30 次</option></select></label>
-</div>
-<small id="dualHint"></small>
-</div>
-</div>
-<aside class="panel plan">
-<div class="row"><h2>执行预览</h2><button class="link" id="dualPreview">重新匹配</button></div>
-<div id="dualTitle" aria-live="polite"></div><div id="dualAlloc"></div>
-<p id="dualDescription"></p><div id="dualIssue" role="status"></div>
-<details id="dualCommands"><summary>查看命令</summary><pre id="dualCommand"></pre></details>
-<button id="dualYaml" class="link">在 YAML 中编辑 →</button>
-<div class="foot"><label class="check"><input id="dualConsent" type="checkbox" disabled>我已获准使用本次计划涉及的所有设备</label>
-<button id="dualStart" disabled>开始测试　→</button>
-<small>匹配不预留资源，启动前按 OS 和卡号复查。</small></div>
-</aside>
-</div>
-<div class="panel dual-checks"><div class="row"><h2>环境一致性</h2><button id="dualDoctor" class="light">详细检查</button></div>
-<details id="dualDetails"><summary id="dualVerdict"></summary>
-<table><thead><tr><th>检查项</th><th>OS1</th><th>OS2</th><th>对照</th></tr></thead><tbody id="dualTable"></tbody></table>
-</details></div>
-</div>
 </section>
 <section id="projects" hidden><div id="projectArea"></div></section>
 <section id="accept" hidden>
@@ -194,6 +166,34 @@
 <button id="acceptStart" disabled>启动并生成报告</button></div>
 </div></div></section>
 <section id="hardware" hidden>
+<div id="sitePanel" hidden>
+<div class="row dual-top">
+<div><h1 id="siteTitle">双 OS 资源</h1><small id="siteSummary" role="status"></small></div>
+<div class="line"><button class="link" id="siteEdit">站点设置</button><button class="light" id="siteRefresh">刷新两侧</button></div>
+</div>
+<form class="panel" id="siteForm" hidden>
+<h2>注册服务器</h2><p id="siteEndpoint"></p>
+<div class="grid">
+<label>站点名称<input id="siteName" maxlength="100" required></label>
+<label>通信网卡前缀<input id="siteNic" required></label>
+<label>OS1 授权卡号<input id="siteAllow1" placeholder="留空只读"></label>
+<label>OS2 授权卡号<input id="siteAllow2" placeholder="留空只读"></label>
+<label>OS1 IPv4 · 32P 时填写<input id="siteIP1" placeholder="可选"></label>
+<label>OS2 IPv4 · 32P 时填写<input id="siteIP2" placeholder="可选"></label>
+</div>
+<p id="siteAccess"></p><div class="row"><button id="siteSave">保存并检查资源</button><button class="link" id="siteCancel" type="button">取消</button></div>
+</form>
+<div id="siteBody" hidden>
+<div class="panel"><div class="row"><h2>整机资源</h2>
+<div class="dual-legend"><span>可选</span><span>占用</span><span>未授权 / 未知</span></div></div>
+<div id="nodeCards"></div><small>卡号按 OS 独立编号。空闲状态不代表已预约。</small></div>
+<div class="panel dual-checks"><div class="row"><h2>环境一致性</h2><button id="dualDoctor" class="light">详细检查</button></div>
+<details id="dualDetails"><summary id="dualVerdict"></summary>
+<table><thead><tr><th>检查项</th><th>OS1</th><th>OS2</th><th>对照</th></tr></thead><tbody id="dualTable"></tbody></table>
+</details></div>
+</div>
+</div>
+
 <div class="panel" id="machine"><div class="row"><h2>设备状态</h2><small id="machineSummary"></small><button id="scan" class="light">刷新本机探测</button></div><div id="machineCards"></div><small id="machineHint"></small></div>
 <div class="split"><div class="panel"><h2>硬件规格库</h2><p>由用户维护 · 不改变系统配置</p><div class="row"><button id="newBase">新建指标基线</button><button class="light" id="editBase" disabled>编辑当前基线</button></div>
 <label>已保存的规格<select id="hardwareLibrary"></select></label>

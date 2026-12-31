@@ -148,7 +148,7 @@ class Platform:
                 raise ValueError('复测使用原卡组，请关闭跟随选卡')
             cfg=checkup.from_yaml(cfg,None,platform=self)
         if isinstance(cfg,dict) and 'placement' in cfg:
-            raise ValueError('请在双 OS 工作台或 YAML 中直接编辑分侧方案，不能覆盖 OS 和设备范围')
+            raise ValueError('请在快速测试或 YAML 中直接编辑分侧方案，不能覆盖 OS 和设备范围')
         if 'profile' in data and isinstance(cfg,dict):
             cfg.pop('profile',None)
             hardware.attach(cfg,data.get('profile'))
@@ -293,7 +293,7 @@ class Platform:
     def prepare(self, text,context=None):
         plan = self.plan(text)
         if context and plan.get('distribution'):
-            raise ValueError('分侧任务请在双 OS 工作台发起，在各侧结果中单独验收')
+            raise ValueError('分侧任务请在快速测试或 YAML 中发起，在各侧结果中单独验收')
         with self.lock:
             key = secrets.token_urlsafe(18)
             # Tickets belong to a single frozen plan, not to the last tab to preview.
@@ -584,8 +584,8 @@ def cli(argv):
     parser.add_argument('--results',type=Path,default=Path('results'))
     parser.add_argument('--allow-devices',default='',help='all 授权 0–15，或填写卡号列表如 8,9；默认只读')
     parser.add_argument('--peer',type=ipaddress.IPv4Address)
-    parser.add_argument('--dual',action='store_true',help='启用双 OS 工作台，默认关闭')
-    parser.add_argument('--site',type=Path,help='使用指定站点并启用双 OS 工作台')
+    parser.add_argument('--dual',action='store_true',help='在快速测试和设备与环境中启用双 OS，默认关闭')
+    parser.add_argument('--site',type=Path,help='使用指定站点并启用双 OS 支持')
     parser.add_argument('--os2-ssh',help='首次网页注册时许可的 SSH 别名')
     parser.add_argument('--os2-dir',help='OS2 安装目录，默认 /opt/ascend-bench')
     parser.add_argument('--allow-os2-devices',default='',help='独立授权 OS2 的卡号或 all，默认只读')
